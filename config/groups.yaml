@@ -1,0 +1,46 @@
+Frontend:
+  skills: [React, Vue, Angular]
+  title_words: [frontend, front-end]
+Backend:
+  skills: [Java, Python, Go, Node.js, PHP, .NET]
+  title_words: [backend, back-end]
+AI/ML:
+  skills: [TensorFlow, PyTorch, LLM, NLP]
+  title_words: [ai, ml, machine learning]
+Data:
+  skills: [SQL, Spark, Databricks]
+  title_words: [data engineer, data analyst]
+DevOps:
+  skills: [Docker, Kubernetes, Terraform, CI/CD]
+  title_words: [devops, sre]
+QA:
+  skills: [Selenium, Cypress, Playwright]
+  title_words: [qa, test]
+Mobile:
+  skills: [Swift, Kotlin, Flutter, React Native]
+  title_words: [ios, android, mobile]
+Python:
+  skills: [Python]
+  title_words: [python]
+Java:
+  skills: [Java]
+  title_words: [java]
+JavaScript/TypeScript:
+  skills: [JavaScript, TypeScript]
+  title_words: [javascript, typescript]
+Go:
+  skills: [Go, Golang]
+  title_words: []
+Rust:
+  skills: [Rust]
+  title_words: [rust]
+.NET:
+  skills: [.NET, C#]
+  title_words: [.net, dotnet]
+PHP:
+  skills: [PHP]
+  title_words: [php]
+Fullstack:
+  skills: [Fullstack]
+  title_words: [fullstack, full-stack]
+
