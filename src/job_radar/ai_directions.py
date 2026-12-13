@@ -81,7 +81,9 @@ def _contains_term(text: str, term: str) -> bool:
 
 def matching_ai_directions(offer: dict, offer_skills: list[dict]) -> set[str]:
     searchable = [str(offer.get("title") or "").casefold()]
-    searchable.extend(str(skill.get("skill") or "").casefold() for skill in offer_skills)
+    searchable.extend(
+        str(skill.get("skill") or "").casefold() for skill in offer_skills
+    )
     return {
         direction
         for direction, definition in AI_DIRECTIONS.items()
@@ -93,11 +95,8 @@ def matching_ai_directions(offer: dict, offer_skills: list[dict]) -> set[str]:
     }
 
 
-def matches_ai_segment(
-    offer: dict, offer_skills: list[dict], segment: str
-) -> bool:
+def matches_ai_segment(offer: dict, offer_skills: list[dict], segment: str) -> bool:
     direction = segment.removeprefix("direction:")
-    return (
-        segment.startswith("direction:")
-        and direction in matching_ai_directions(offer, offer_skills)
+    return segment.startswith("direction:") and direction in matching_ai_directions(
+        offer, offer_skills
     )

@@ -223,6 +223,7 @@ def _skill_breakdown(connection, representative_ids, total: int, limit: int = 20
     counts = list(per_offer) + [0] * max(0, total - len(per_offer))
     return panels, _tech_skill_stats(counts)
 
+
 NEW_OFFERS_WINDOW_DAYS = 7
 
 
@@ -508,9 +509,7 @@ def instrument_detail(ticker: str):
         language_levels = Counter()
         for (language, _), level in level_by_language_offer.items():
             language_levels[(language, level)] += 1
-        language_counts = Counter(
-            language for language, _ in level_by_language_offer
-        )
+        language_counts = Counter(language for language, _ in level_by_language_offer)
         languages = []
         for language, count in language_counts.most_common():
             levels = [
@@ -704,9 +703,8 @@ def ai_direction_history(period: int = Query(default=90, ge=1, le=365)):
                     intraday_metrics.c.instrument_id == instrument.id,
                     intraday_metrics.c.metric == "active",
                     intraday_metrics.c.segment.in_(segments),
-                    intraday_metrics.c.ts >= datetime.combine(
-                        start, datetime.min.time(), timezone.utc
-                    ),
+                    intraday_metrics.c.ts
+                    >= datetime.combine(start, datetime.min.time(), timezone.utc),
                 )
                 .order_by(intraday_metrics.c.ts)
             )
@@ -885,11 +883,13 @@ def candle_data(
                     intraday_metrics.c.segment,
                     intraday_metrics.c.value,
                     intraday_metrics.c.n,
-                ).join(
+                )
+                .join(
                     latest_ts,
                     (intraday_metrics.c.instrument_id == latest_ts.c.instrument_id)
                     & (intraday_metrics.c.ts == latest_ts.c.latest_ts),
-                ).where(
+                )
+                .where(
                     intraday_metrics.c.metric.not_in(SALARY_MEDIAN_METRICS)
                     | (intraday_metrics.c.n > 0)
                 )

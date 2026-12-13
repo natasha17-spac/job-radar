@@ -316,6 +316,7 @@ def _sync_contracts(connection, offers_by_id: dict[str, RawOffer]) -> None:
     for chunk in _chunks(rows):
         connection.execute(insert(offer_contracts), chunk)
 
+
 def _normalize_offer(
     offer: RawOffer, connection, rate_date: date, rate_cache: dict | None = None
 ) -> dict:

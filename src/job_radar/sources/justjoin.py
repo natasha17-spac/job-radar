@@ -181,9 +181,7 @@ class JustJoinSource(Source):
                 f"JustJoin offer {slug} has invalid publishedAt: {published_raw!r}"
             ) from exc
         category = item.get("category")
-        category_key = (
-            category.get("key") if isinstance(category, dict) else None
-        )
+        category_key = category.get("key") if isinstance(category, dict) else None
         return RawOffer(
             external_id=slug,
             source=self.name,

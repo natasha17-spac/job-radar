@@ -21,9 +21,7 @@ def refresh_instrument_links(connection, offer_ids: set[str]) -> None:
     if not offer_ids:
         return
     instrument_rows = (
-        connection.execute(
-            select(instruments).where(instruments.c.visible.is_(True))
-        )
+        connection.execute(select(instruments).where(instruments.c.visible.is_(True)))
         .mappings()
         .all()
     )
@@ -74,9 +72,7 @@ def record_intraday_metrics(
     closed_offer_ids: set[str],
 ) -> int:
     instrument_rows = (
-        connection.execute(
-            select(instruments).where(instruments.c.visible.is_(True))
-        )
+        connection.execute(select(instruments).where(instruments.c.visible.is_(True)))
         .mappings()
         .all()
     )
@@ -169,14 +165,13 @@ def record_intraday_metrics(
                 }
             )
         for segment, subset in segments.items():
+
             def matches_segment(offer):
                 if segment == "all":
                     return True
                 if segment in LEVELS:
                     return offer["seniority"] == segment
-                return matches_ai_segment(
-                    offer, skills_by_offer[offer["id"]], segment
-                )
+                return matches_ai_segment(offer, skills_by_offer[offer["id"]], segment)
 
             subset_ids = {row["id"] for row in subset}
             disclosed = sum(
@@ -204,8 +199,7 @@ def record_intraday_metrics(
                 matches_segment(offer) for offer in new_by_instrument[instrument_id]
             )
             closed_count = sum(
-                matches_segment(offer)
-                for offer in closed_by_instrument[instrument_id]
+                matches_segment(offer) for offer in closed_by_instrument[instrument_id]
             )
             ads_count = sum(matches_segment(offer) for offer in matched)
             records = (
