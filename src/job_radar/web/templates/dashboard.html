@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>job-radar</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/chart.umd.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>job-radar</h1>
+    <nav><a href="/">Отчёт</a><a href="/settings">Настройки</a></nav>
+  </header>
+  <main>
+    <div class="tabs"><button class="active">Весь рынок</button></div>
+    <section class="filters">
+      <label>Период
+        <select id="days"><option value="7">7 дней</option><option value="30">30 дней</option><option value="90">90 дней</option></select>
+      </label>
+      <label>Сохранённый вид
+        <select id="saved-view"><option value="">Не выбран</option>{% for view in views %}<option value="{{ view.name }}">{{ view.name }}</option>{% endfor %}</select>
+      </label>
+      <button id="export">Экспорт в HTML</button>
+    </section>
+    <section class="cards">
+      <article><span>Активных объявлений</span><strong id="active-count">{{ offers|length }}</strong></article>
+      <article><span>Новые за период</span><strong>—</strong></article>
+      <article><span>Закрытые за период</span><strong>—</strong></article>
+    </section>
+    <section class="grid">
+      <article><h2>Активные вакансии</h2><canvas id="active-chart"></canvas></article>
+      <article><h2>Новые и закрытые</h2><canvas id="delta-chart"></canvas></article>
+    </section>
+    <section>
+      <h2>Вакансии</h2>
+      <input id="search" type="search" placeholder="Поиск">
+      <div class="table-wrap">
+        <table id="offers">
+          <thead><tr><th>Вакансия</th><th>Компания</th><th>Уровень</th><th>Дата</th></tr></thead>
+          <tbody>{% for offer in offers %}<tr><td><a href="{{ offer.url }}" target="_blank" rel="noopener">{{ offer.title }}</a></td><td>{{ offer.company }}</td><td>{{ offer.seniority }}</td><td>{{ offer.first_seen }}</td></tr>{% endfor %}</tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

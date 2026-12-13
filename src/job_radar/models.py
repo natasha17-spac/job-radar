@@ -15,4 +15,3 @@ class RawOffer:
     locations: list[dict] = field(default_factory=list)
     salaries: list[dict] = field(default_factory=list)
     skills: list[dict] = field(default_factory=list)
-

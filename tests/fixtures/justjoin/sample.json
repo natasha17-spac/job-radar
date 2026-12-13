@@ -1,0 +1,9 @@
+[
+  {
+    "id": "acme-python-developer",
+    "title": "Senior Python Developer",
+    "company_name": "Acme",
+    "city": "Warsaw",
+    "employment_types": [{"type": "b2b", "salary": {"from": 120, "to": 180, "currency": "PLN", "unit": "hour"}}]
+  }
+]
