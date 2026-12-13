@@ -33,7 +33,9 @@ class JustJoinSource(Source):
                 payload = json.loads(match)
             except json.JSONDecodeError:
                 continue
-            items = payload.get("itemListElement", []) if isinstance(payload, dict) else []
+            items = (
+                payload.get("itemListElement", []) if isinstance(payload, dict) else []
+            )
             for item in items:
                 url = item.get("url")
                 name = item.get("name")
@@ -41,19 +43,23 @@ class JustJoinSource(Source):
                     href = url.replace(self.base_url, "")
                     hrefs.append((href, name))
         if not hrefs:
-            hrefs = [(href, "") for href in re.findall(r'href="(/job-offer/[^"]+)"', html)]
+            hrefs = [
+                (href, "") for href in re.findall(r'href="(/job-offer/[^"]+)"', html)
+            ]
         if not hrefs:
             absolute_urls = re.findall(
                 r"https://justjoin\.it(/job-offer/[A-Za-z0-9_!~*'().;&=+$,%#@/?:-]+)",
                 html,
             )
-            hrefs = [(href.rstrip("\\\""), "") for href in absolute_urls]
+            hrefs = [(href.rstrip('\\"'), "") for href in absolute_urls]
         for href, parsed_title in hrefs:
             if href in seen:
                 continue
             seen.add(href)
             slug = href.rsplit("/", 1)[-1]
-            title_match = re.search(r'<a[^>]+href="' + re.escape(href) + r'"[^>]*>([^<]+)', html)
+            title_match = re.search(
+                r'<a[^>]+href="' + re.escape(href) + r'"[^>]*>([^<]+)', html
+            )
             title = parsed_title or (
                 title_match.group(1).strip() if title_match else slug.replace("-", " ")
             )

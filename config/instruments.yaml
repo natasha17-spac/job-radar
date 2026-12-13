@@ -1,0 +1,126 @@
+- ticker: PY
+  name: Python
+  section: Языки
+  rules:
+    skills_any: [Python]
+    match: any
+- ticker: GO
+  name: Go
+  section: Языки
+  rules:
+    skills_any: [Go]
+    match: any
+- ticker: RUST
+  name: Rust
+  section: Языки
+  rules:
+    skills_any: [Rust]
+    match: any
+- ticker: JAVA
+  name: Java
+  section: Языки
+  rules:
+    skills_any: [Java]
+    match: any
+- ticker: TS
+  name: JavaScript / TypeScript
+  section: Языки
+  rules:
+    skills_any: [JavaScript, TypeScript]
+    match: any
+- ticker: PHP
+  name: PHP
+  section: Языки
+  rules:
+    skills_any: [PHP]
+    match: any
+- ticker: NET
+  name: .NET / C#
+  section: Языки
+  rules:
+    skills_any: [.NET, C#]
+    match: any
+- ticker: KOTLIN
+  name: Kotlin
+  section: Языки
+  rules:
+    skills_any: [Kotlin]
+    match: any
+- ticker: SWIFT
+  name: Swift
+  section: Языки
+  rules:
+    skills_any: [Swift]
+    match: any
+- ticker: CPP
+  name: C++
+  section: Языки
+  rules:
+    skills_any: [C++]
+    match: any
+- ticker: FRONT
+  name: Frontend
+  section: Направления
+  rules:
+    title_any: [frontend, front-end, front end]
+    match: any
+- ticker: BACK
+  name: Backend
+  section: Направления
+  rules:
+    title_any: [backend, back-end, back end]
+    match: any
+- ticker: FULLSTACK
+  name: Fullstack
+  section: Направления
+  rules:
+    title_any: [fullstack, full-stack, full stack]
+    match: any
+- ticker: AI
+  name: AI / ML
+  section: Направления
+  rules:
+    title_any: [AI, ML, machine learning, LLM, data science, MLOps]
+    match: any
+- ticker: DATA
+  name: Data
+  section: Направления
+  rules:
+    title_any: [data engineer, data analyst, data scientist]
+    match: any
+- ticker: DEVOPS
+  name: DevOps / SRE
+  section: Направления
+  rules:
+    title_any: [DevOps, SRE, platform engineer]
+    match: any
+- ticker: QA
+  name: Quality Assurance
+  section: Направления
+  rules:
+    title_any: [QA, quality assurance, test engineer]
+    match: any
+- ticker: MOBILE
+  name: Mobile
+  section: Направления
+  rules:
+    title_any: [mobile, Android, iOS]
+    match: any
+- ticker: SECURITY
+  name: Security
+  section: Направления
+  rules:
+    title_any: [security, cybersecurity, application security]
+    match: any
+- ticker: REACT+
+  name: React+
+  section: Мои корзины
+  rules:
+    skills_any: [React]
+    include: [FULLSTACK]
+    match: any
+- ticker: ALL
+  name: Весь рынок
+  section: Мои корзины
+  rules:
+    match: any

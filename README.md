@@ -5,12 +5,16 @@
 ```bash
 cd ~/Projects/job-radar
 uv sync
+cp .env.example .env
+uv run job-radar init
 uv run job-radar collect
 uv run job-radar serve
 uv run pytest
 ```
 
-Данные хранятся в `data/jobs.sqlite`, отчёты в `reports/`, логи в `logs/`.
+По умолчанию данные хранятся в `data/jobs.sqlite`. Для Neon укажите
+`DATABASE_URL` в `.env`; переменные сбора и значения по умолчанию указаны
+в `.env.example`. Отчёты хранятся в `reports/`, логи — в `logs/`.
 Сервер слушает только `127.0.0.1:8765`.
 
 Основные команды:

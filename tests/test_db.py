@@ -7,9 +7,7 @@ def test_database_migrates(tmp_path, monkeypatch) -> None:
     conn = connect()
     names = {
         row[0]
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        )
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     assert "offers" in names
     assert "saved_views" in names

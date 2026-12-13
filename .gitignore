@@ -1,8 +1,9 @@
-data/*.sqlite
-reports/*
+data/
+reports/
 logs/*
+.env
 .venv/
+.idea/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-

@@ -1,5 +1,6 @@
-import yaml
 from pathlib import Path
+
+import yaml
 
 
 def offer_groups(title: str, skills: list[str], description: str = "") -> list[str]:

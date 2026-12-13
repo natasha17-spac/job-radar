@@ -1,11 +1,10 @@
-import os
-import webbrowser
-from datetime import date
-import datetime
 import json
-from pathlib import Path
+import os
 import re
 import time
+import webbrowser
+from datetime import date
+from pathlib import Path
 
 import typer
 
@@ -15,6 +14,25 @@ from job_radar.sources.justjoin import JustJoinSource
 app = typer.Typer(add_completion=False)
 schedule_app = typer.Typer(help="Manage the LaunchAgent schedule.")
 app.add_typer(schedule_app, name="schedule")
+
+
+@app.command()
+def init() -> None:
+    """Create the database schema and load initial configuration."""
+    from job_radar.initialize import initialize
+
+    tables = initialize()
+    from sqlalchemy import func, select
+
+    from job_radar.database import get_engine
+    from job_radar.schema import instruments
+
+    with get_engine().connect() as connection:
+        instrument_count = connection.scalar(
+            select(func.count()).select_from(instruments)
+        )
+    typer.echo(f"Initialized {len(tables)} tables: {', '.join(tables)}")
+    typer.echo(f"Loaded {instrument_count} instruments.")
 
 
 @app.command()
@@ -113,7 +131,9 @@ def report(view: str = "default", days: int = 7, out: str | None = None) -> None
     chart_js = (root / "src/job_radar/web/static/vendor/chart.umd.min.js").read_text()
     data = json.dumps([dict(row) for row in rows], ensure_ascii=False)
     safe_view = re.sub(r"[^a-zA-Z0-9_-]+", "-", view)
-    output = output_dir / f"job-radar_{safe_view}_{start.isoformat()}_{end.isoformat()}.html"
+    output = (
+        output_dir / f"job-radar_{safe_view}_{start.isoformat()}_{end.isoformat()}.html"
+    )
     output.write_text(
         f"""<!doctype html><html lang="ru"><meta charset="utf-8"><title>job-radar report</title>
 <style>body{{font-family:sans-serif;margin:24px}}table{{border-collapse:collapse;width:100%}}th,td{{padding:8px;border-bottom:1px solid #ddd}}@media(prefers-color-scheme:dark){{body{{background:#111;color:#eee}}}}</style>
@@ -181,6 +201,7 @@ def schedule_install(time: str = typer.Option("18:00", "--time")) -> None:
     path = launch_agents / "com.job-radar.daily.plist"
     path.write_text(plist)
     import subprocess
+
     subprocess.run(["launchctl", "unload", str(path)], check=False)
     subprocess.run(["launchctl", "load", str(path)], check=True)
     typer.echo(str(path))
@@ -191,6 +212,7 @@ def schedule_uninstall() -> None:
     path = Path.home() / "Library/LaunchAgents/com.job-radar.daily.plist"
     if path.exists():
         import subprocess
+
         subprocess.run(["launchctl", "unload", str(path)], check=False)
         path.unlink()
     typer.echo("Schedule removed.")

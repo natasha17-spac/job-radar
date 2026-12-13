@@ -1,5 +1,4 @@
 import sqlite3
-from datetime import date, timedelta
 
 
 def active_unique_count(conn: sqlite3.Connection, day: str) -> int:
