@@ -27,13 +27,12 @@ offers = Table(
     Column("seniority", String, nullable=False, server_default="unknown"),
     Column("work_mode", String, nullable=False, server_default="unknown"),
     Column("ad_language", String, nullable=False, server_default="unknown"),
-    Column("language_of_ad", String, nullable=False, server_default="unknown"),
-    Column("description", Text, nullable=False, server_default=""),
     Column("description_hash", String),
     Column("first_seen", Date, nullable=False),
     Column("last_seen", Date, nullable=False),
     Column("closed_at", Date),
     Column("missed_runs", Integer, nullable=False, server_default="0"),
+    Column("first_missed_at", Date),
     Column("dedupe_key", Text, nullable=False),
 )
 Index("offers_last_seen_idx", offers.c.last_seen)
@@ -198,8 +197,7 @@ settings = Table(
     "settings",
     metadata,
     Column("key", String, primary_key=True),
-    Column("value", Text, nullable=False, server_default=""),
-    Column("value_json", Text, nullable=False),
+    Column("value_json", Text, nullable=False, server_default="{}"),
 )
 
 companies = Table(
@@ -207,20 +205,6 @@ companies = Table(
     metadata,
     Column("name", String, primary_key=True),
     Column("company_type", String, nullable=False),
-)
-
-offer_groups = Table(
-    "offer_groups",
-    metadata,
-    Column("offer_id", ForeignKey("offers.id", ondelete="CASCADE"), primary_key=True),
-    Column("group", String, primary_key=True),
-)
-
-snapshots = Table(
-    "snapshots",
-    metadata,
-    Column("date", Date, primary_key=True),
-    Column("offer_id", ForeignKey("offers.id", ondelete="CASCADE"), primary_key=True),
 )
 
 saved_views = Table(

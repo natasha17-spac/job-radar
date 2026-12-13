@@ -20,6 +20,12 @@ def test_justjoin_fixture_contains_real_api_offers() -> None:
     assert offer.seniority == "senior"
     assert normalize_seniority(offer.seniority, offer.title) == "senior"
     assert normalize_contract(offer.salaries[0]["type"]) == "b2b"
+    assert offer.skills[0]["level"] == raw_offer["requiredSkills"][0]["level"]
+
+    language_offer = JustJoinSource(sleeper=lambda _: None)._parse_offer(
+        payload["data"][1]
+    )
+    assert language_offer.languages == [{"code": "en", "level": "C1"}]
 
 
 def test_justjoin_fetches_all_pages_from_json_api() -> None:

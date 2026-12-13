@@ -1,5 +1,7 @@
+from job_radar.normalize.company_type import classify_company
 from job_radar.normalize.contract import normalize_contract
 from job_radar.normalize.dedupe import dedupe_key
+from job_radar.normalize.location import normalize_location
 from job_radar.normalize.salary import salary_to_monthly
 from job_radar.normalize.seniority import normalize_seniority
 
@@ -22,6 +24,28 @@ def test_any_contract() -> None:
     assert normalize_contract("B2B") == "b2b"
     assert normalize_contract("Any") == "any"
     assert normalize_contract(None) == "unknown"
+
+
+def test_multiple_contracts_without_separate_ranges_are_any() -> None:
+    assert normalize_contract(["B2B", "UoP"]) == "any"
+
+
+def test_location_inference_does_not_assume_foreign_cities_are_polish() -> None:
+    assert normalize_location("Warszawa")["is_poland"] == 1
+    assert (
+        normalize_location("Prague", latitude=50.0755, longitude=14.4378)["is_poland"]
+        == 0
+    )
+    assert (
+        normalize_location("Unknown city", latitude=52.2297, longitude=21.0122)[
+            "is_poland"
+        ]
+        == 1
+    )
+
+
+def test_company_suffix_is_normalized_before_type_lookup() -> None:
+    assert classify_company("Scalo Sp. z o.o.") == "outsource"
 
 
 def test_seniority_from_title() -> None:

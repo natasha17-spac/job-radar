@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -7,17 +8,28 @@ from datetime import date
 from pathlib import Path
 
 import typer
+from sqlalchemy import delete, exists, func, insert, select, update
 
-from job_radar.db import connect
+from job_radar.config import get_settings
+from job_radar.database import get_engine
 from job_radar.models import RawOffer
 from job_radar.normalize.company_type import classify_company
 from job_radar.normalize.contract import normalize_contract
 from job_radar.normalize.dedupe import dedupe_key
-from job_radar.normalize.groups import offer_groups
+from job_radar.normalize.fx import rate_to_pln
 from job_radar.normalize.location import normalize_location
 from job_radar.normalize.salary import salary_to_monthly
 from job_radar.normalize.seniority import normalize_seniority
 from job_radar.normalize.skills import normalize_skill
+from job_radar.schema import (
+    events,
+    offer_languages,
+    offer_locations,
+    runs,
+)
+from job_radar.schema import offers as offers_table
+from job_radar.schema import salaries as salaries_table
+from job_radar.schema import skills as skills_table
 from job_radar.sources.justjoin import JustJoinSource
 
 app = typer.Typer(add_completion=False)
@@ -31,9 +43,6 @@ def init() -> None:
     from job_radar.initialize import initialize
 
     tables = initialize()
-    from sqlalchemy import func, select
-
-    from job_radar.database import get_engine
     from job_radar.schema import instruments
 
     with get_engine().connect() as connection:
@@ -56,7 +65,7 @@ def _amount(entry: dict, bound: str) -> float | None:
         raise RuntimeError(f"Invalid JustJoin salary amount: {value!r}") from exc
 
 
-def _normalized_salaries(offer: RawOffer) -> list[dict]:
+def _normalized_salaries(offer: RawOffer, connection, rate_date: date) -> list[dict]:
     originals = [
         entry
         for entry in offer.salaries
@@ -68,7 +77,6 @@ def _normalized_salaries(offer: RawOffer) -> list[dict]:
         if _amount(entry, "from") is not None or _amount(entry, "to") is not None
     ]
     if not priced:
-        normalize_contract([str(entry.get("type") or "") for entry in originals])
         return []
 
     salaries = []
@@ -76,46 +84,51 @@ def _normalized_salaries(offer: RawOffer) -> list[dict]:
         contract = normalize_contract(str(entry.get("type") or ""))
         period = str(entry.get("unit") or "month").lower()
         currency = str(entry.get("currency") or "PLN").upper()
-        currency_entry = entry
-        if currency != "PLN":
-            currency_entry = next(
-                (
-                    candidate
-                    for candidate in offer.salaries
-                    if candidate.get("currency") == "PLN"
-                    and candidate.get("type") == entry.get("type")
-                    and str(candidate.get("unit") or "").lower() == period
-                ),
-                {},
-            )
-
         raw_min = _amount(entry, "from")
         raw_max = _amount(entry, "to")
-        pln_min = _amount(currency_entry, "from")
-        pln_max = _amount(currency_entry, "to")
+        currency_rate = rate_to_pln(connection, currency, rate_date)
         min_month, min_hour = (
-            salary_to_monthly(pln_min, period, "PLN", 1)
-            if pln_min is not None
+            salary_to_monthly(raw_min, period, currency, currency_rate)
+            if raw_min is not None
             else (None, None)
         )
         max_month, max_hour = (
-            salary_to_monthly(pln_max, period, "PLN", 1)
-            if pln_max is not None
+            salary_to_monthly(raw_max, period, currency, currency_rate)
+            if raw_max is not None
             else (None, None)
         )
         gross = entry.get("gross")
+        if gross is True:
+            gross_net = "gross"
+        elif gross is False:
+            gross_net = "net_plus_vat" if contract == "b2b" else "net"
+        elif contract == "b2b":
+            gross_net = "net_plus_vat"
+        elif contract == "uop":
+            gross_net = "gross"
+        else:
+            gross_net = "unknown"
         salaries.append(
             {
-                "contract": contract,
+                "contract": (
+                    "any"
+                    if len(
+                        {
+                            normalize_contract(str(item.get("type") or ""))
+                            for item in offer.salaries
+                            if normalize_contract(str(item.get("type") or ""))
+                            not in {"unknown", "any"}
+                        }
+                    )
+                    > 1
+                    and len(priced) == 1
+                    else contract
+                ),
                 "min_raw": raw_min,
                 "max_raw": raw_max,
                 "currency": currency,
                 "period": period,
-                "gross_net": "gross"
-                if gross is True
-                else "net"
-                if gross is False
-                else "unknown",
+                "gross_net": gross_net,
                 "min_pln_month": min_month,
                 "max_pln_month": max_month,
                 "min_pln_hour": min_hour,
@@ -134,13 +147,45 @@ def _normalized_locations(offer: RawOffer) -> list[dict]:
         if not city and offer.work_mode.lower() == "remote":
             city = "Remote"
         normalized = normalize_location(
-            city or "unknown", str(location.get("country") or "Poland")
+            city or "unknown",
+            str(location["country"]) if location.get("country") else None,
+            _amount(location, "latitude"),
+            _amount(location, "longitude"),
         )
         key = (normalized["city"], normalized["country"])
         if key not in seen:
             locations.append(normalized)
             seen.add(key)
     return locations
+
+
+def _normalized_languages(offer: RawOffer) -> list[dict]:
+    language_names = {
+        "en": "english",
+        "eng": "english",
+        "pl": "polish",
+        "pol": "polish",
+        "de": "german",
+        "ger": "german",
+    }
+    languages = []
+    seen = set()
+    for language in offer.languages:
+        code = str(language.get("code") or "").strip().lower()
+        if not code:
+            continue
+        name = language_names.get(code, code)
+        if name in seen:
+            continue
+        languages.append(
+            {
+                "language": name,
+                "level": str(language.get("level") or "unknown").upper(),
+                "required": True,
+            }
+        )
+        seen.add(name)
+    return languages
 
 
 def _normalized_skills(offer: RawOffer) -> list[dict]:
@@ -152,13 +197,22 @@ def _normalized_skills(offer: RawOffer) -> list[dict]:
         normalized = normalize_skill(raw_skill)
         key = (normalized, kind)
         if raw_skill and key not in seen:
-            skills.append({"skill": normalized, "raw_skill": raw_skill, "kind": kind})
+            skills.append(
+                {
+                    "skill": normalized,
+                    "raw_skill": raw_skill,
+                    "kind": kind,
+                    "level": (
+                        str(skill["level"]) if skill.get("level") is not None else None
+                    ),
+                }
+            )
             seen.add(key)
     return skills
 
 
-def _normalize_offer(offer: RawOffer) -> dict:
-    salaries = _normalized_salaries(offer)
+def _normalize_offer(offer: RawOffer, connection, rate_date: date) -> dict:
+    salaries = _normalized_salaries(offer, connection, rate_date)
     skills = _normalized_skills(offer)
     first_salary = next(
         (
@@ -174,208 +228,238 @@ def _normalize_offer(offer: RawOffer) -> dict:
         if first_salary
         else None
     )
-    normalized_skills = list(dict.fromkeys(skill["skill"] for skill in skills))
     return {
         "company_type": classify_company(offer.company, offer.description),
         "seniority": normalize_seniority(offer.seniority, offer.title),
         "work_mode": offer.work_mode.lower(),
         "language_of_ad": offer.language_of_ad,
         "locations": _normalized_locations(offer),
+        "languages": _normalized_languages(offer),
         "salaries": salaries,
         "skills": skills,
-        "groups": offer_groups(offer.title, normalized_skills, offer.description),
         "dedupe_key": dedupe_key(offer.company, offer.title, salary_key),
     }
 
 
-def _salary_midpoint(salary: dict) -> float | None:
-    values = [
-        value
-        for value in (salary["min_pln_month"], salary["max_pln_month"])
-        if value is not None
-    ]
-    return sum(values) / len(values) if values else None
-
-
-def _salary_drop_is_suspicious(
-    conn, offer_id: str, current_salaries: list[dict]
-) -> bool:
-    previous_salaries = conn.execute(
-        "SELECT contract, period, gross_net, min_pln_month, max_pln_month "
-        "FROM salaries WHERE offer_id = ?",
-        (offer_id,),
-    ).fetchall()
-    previous_by_key = {
-        (row["contract"], row["period"], row["gross_net"]): dict(row)
-        for row in previous_salaries
-    }
-    for current in current_salaries:
-        key = (current["contract"], current["period"], current["gross_net"])
-        previous = previous_by_key.get(key)
-        if previous is None:
-            continue
-        old_midpoint = _salary_midpoint(previous)
-        new_midpoint = _salary_midpoint(current)
-        if (
-            old_midpoint
-            and new_midpoint is not None
-            and new_midpoint <= old_midpoint * 0.4
-        ):
-            return True
-    return False
-
-
-def _store_offer(conn, offer: RawOffer, today: str) -> str:
-    normalized = _normalize_offer(offer)
+def _store_offer(connection, offer: RawOffer, today: date) -> tuple[str, bool]:
+    normalized = _normalize_offer(offer, connection, today)
     offer_id = f"{offer.source}:{offer.external_id}"
-    status = (
-        "suspicious"
-        if _salary_drop_is_suspicious(conn, offer_id, normalized["salaries"])
-        else "active"
+    existing_offer = (
+        connection.execute(
+            select(
+                offers_table.c.id,
+                offers_table.c.closed_at,
+                offers_table.c.missed_runs,
+                offers_table.c.first_missed_at,
+            ).where(offers_table.c.id == offer_id)
+        )
+        .mappings()
+        .first()
     )
-    conn.execute(
-        "INSERT INTO offers "
-        "(id, source, url, title, company, company_type, seniority, work_mode, "
-        "language_of_ad, description, first_seen, last_seen, dedupe_key, status) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(id) DO UPDATE SET source=excluded.source, url=excluded.url, "
-        "title=excluded.title, company=excluded.company, "
-        "company_type=excluded.company_type, seniority=excluded.seniority, "
-        "work_mode=excluded.work_mode, language_of_ad=excluded.language_of_ad, "
-        "description=excluded.description, last_seen=excluded.last_seen, "
-        "dedupe_key=excluded.dedupe_key, status=excluded.status, closed_at=NULL",
-        (
-            offer_id,
-            offer.source,
-            offer.url,
-            offer.title,
-            offer.company,
-            normalized["company_type"],
-            normalized["seniority"],
-            normalized["work_mode"],
-            normalized["language_of_ad"],
-            offer.description,
-            today,
-            today,
-            normalized["dedupe_key"],
-            status,
-        ),
+    reopened = bool(
+        existing_offer
+        and (
+            existing_offer["closed_at"] is not None or existing_offer["missed_runs"] > 0
+        )
     )
-    for table in ("offer_locations", "salaries", "skills", "offer_groups"):
-        conn.execute(f"DELETE FROM {table} WHERE offer_id = ?", (offer_id,))
-
-    conn.executemany(
-        "INSERT INTO offer_locations (offer_id, city, country, is_poland) "
-        "VALUES (?, ?, ?, ?)",
-        [
-            (offer_id, location["city"], location["country"], location["is_poland"])
-            for location in normalized["locations"]
-        ],
+    description_hash = (
+        hashlib.sha256(offer.description.encode("utf-8")).hexdigest()
+        if offer.description
+        else None
     )
-    conn.executemany(
-        "INSERT INTO salaries "
-        "(offer_id, contract, min_raw, max_raw, currency, period, gross_net, "
-        "min_pln_month, max_pln_month, min_pln_hour, max_pln_hour) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [
-            (
-                offer_id,
-                salary["contract"],
-                salary["min_raw"],
-                salary["max_raw"],
-                salary["currency"],
-                salary["period"],
-                salary["gross_net"],
-                salary["min_pln_month"],
-                salary["max_pln_month"],
-                salary["min_pln_hour"],
-                salary["max_pln_hour"],
+    values = {
+        "id": offer_id,
+        "source": offer.source,
+        "url": offer.url,
+        "title": offer.title,
+        "company": offer.company,
+        "company_type": normalized["company_type"],
+        "seniority": normalized["seniority"],
+        "work_mode": normalized["work_mode"],
+        "ad_language": normalized["language_of_ad"],
+        "description_hash": description_hash,
+        "first_seen": today,
+        "last_seen": today,
+        "closed_at": None,
+        "missed_runs": 0,
+        "first_missed_at": None,
+        "dedupe_key": normalized["dedupe_key"],
+    }
+    if existing_offer:
+        connection.execute(
+            update(offers_table)
+            .where(offers_table.c.id == offer_id)
+            .values(
+                **{key: value for key, value in values.items() if key != "first_seen"}
             )
-            for salary in normalized["salaries"]
-        ],
-    )
-    conn.executemany(
-        "INSERT INTO skills (offer_id, skill, raw_skill, kind) VALUES (?, ?, ?, ?)",
-        [
-            (offer_id, skill["skill"], skill["raw_skill"], skill["kind"])
-            for skill in normalized["skills"]
-        ],
-    )
-    conn.executemany(
-        'INSERT INTO offer_groups (offer_id, "group") VALUES (?, ?)',
-        [(offer_id, group) for group in normalized["groups"]],
-    )
-    conn.execute(
-        "INSERT OR REPLACE INTO snapshots (date, offer_id) VALUES (?, ?)",
-        (today, offer_id),
-    )
-    return offer_id
+        )
+    else:
+        connection.execute(insert(offers_table).values(**values))
+
+    for table in (offer_locations, salaries_table, skills_table, offer_languages):
+        connection.execute(delete(table).where(table.c.offer_id == offer_id))
+
+    if normalized["locations"]:
+        connection.execute(
+            insert(offer_locations),
+            [
+                {
+                    "offer_id": offer_id,
+                    "city": location["city"],
+                    "country": location["country"],
+                    "is_poland": bool(location["is_poland"]),
+                }
+                for location in normalized["locations"]
+            ],
+        )
+    if normalized["salaries"]:
+        connection.execute(
+            insert(salaries_table),
+            [{"offer_id": offer_id, **salary} for salary in normalized["salaries"]],
+        )
+    if normalized["skills"]:
+        connection.execute(
+            insert(skills_table),
+            [{"offer_id": offer_id, **skill} for skill in normalized["skills"]],
+        )
+    if normalized["languages"]:
+        connection.execute(
+            insert(offer_languages),
+            [
+                {"offer_id": offer_id, **language}
+                for language in normalized["languages"]
+            ],
+        )
+    return offer_id, reopened
 
 
 @app.command()
 def collect(force: bool = typer.Option(False, "--force")) -> None:
     """Collect offers from configured sources."""
-    conn = connect()
-    today = date.today().isoformat()
+    from job_radar.initialize import initialize
+
+    initialize()
+    engine = get_engine()
+    today = date.today()
     if not force:
-        prior = conn.execute(
-            "SELECT 1 FROM runs WHERE source='justjoin' AND status='ok' "
-            "AND tracking_complete=1 "
-            "AND date(started_at)=? LIMIT 1",
-            (today,),
-        ).fetchone()
+        with engine.connect() as connection:
+            prior = connection.execute(
+                select(runs.c.id)
+                .where(
+                    runs.c.source == JustJoinSource.name,
+                    runs.c.status.in_(("ok", "suspicious")),
+                    runs.c.started_at
+                    >= datetime.datetime.combine(today, datetime.time.min),
+                )
+                .limit(1)
+            ).first()
         if prior:
             typer.echo("Already collected successfully today; use --force to repeat.")
-            conn.close()
             return
 
-    started = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    started = datetime.datetime.now(datetime.timezone.utc)
     source = JustJoinSource()
     try:
         offers = source.fetch()
     except Exception as exc:
-        with conn:
-            conn.execute(
-                "INSERT INTO runs "
-                "(started_at, finished_at, source, offers_count, status, error) "
-                "VALUES (?, datetime('now'), ?, 0, 'failed', ?)",
-                (started, source.name, str(exc)),
+        with engine.begin() as connection:
+            connection.execute(
+                insert(runs).values(
+                    source=source.name,
+                    started_at=started,
+                    finished_at=datetime.datetime.now(datetime.timezone.utc),
+                    trigger=get_settings().job_radar_trigger,
+                    offers_count=0,
+                    status="failed",
+                    error=str(exc),
+                )
             )
-        conn.close()
         typer.echo(f"Collection failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
-    with conn:
-        cursor = conn.execute(
-            "INSERT INTO runs "
-            "(started_at, finished_at, source, offers_count, status, error, tracking_complete) "
-            "VALUES (?, datetime('now'), ?, ?, 'ok', NULL, 1)",
-            (started, source.name, len(offers)),
+    with engine.begin() as connection:
+        previous_run = connection.execute(
+            select(runs.c.offers_count)
+            .where(runs.c.source == source.name, runs.c.status == "ok")
+            .order_by(runs.c.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        suspicious = bool(
+            previous_run is not None and len(offers) <= previous_run * 0.6
         )
-        run_id = cursor.lastrowid
-        previous_run = conn.execute(
-            "SELECT id FROM runs WHERE source = ? AND status = 'ok' "
-            "AND tracking_complete = 1 AND id < ? ORDER BY id DESC LIMIT 1",
-            (source.name, run_id),
-        ).fetchone()
+        run_status = "suspicious" if suspicious else "ok"
+        connection.execute(
+            insert(runs).values(
+                source=source.name,
+                started_at=started,
+                finished_at=datetime.datetime.now(datetime.timezone.utc),
+                trigger=get_settings().job_radar_trigger,
+                offers_count=len(offers),
+                status=run_status,
+                error=(
+                    f"Offer count dropped from {previous_run} to {len(offers)}"
+                    if suspicious
+                    else None
+                ),
+            )
+        )
+        if suspicious:
+            typer.echo(
+                f"Suspicious collection: {len(offers)} offers "
+                f"(previous successful run: {previous_run}); no records closed."
+            )
+            return
+
+        seen_ids = set()
+        reopened_count = 0
         for offer in offers:
-            offer_id = _store_offer(conn, offer, today)
-            conn.execute(
-                "INSERT INTO run_offers (run_id, offer_id) VALUES (?, ?)",
-                (run_id, offer_id),
+            offer_id, reopened = _store_offer(connection, offer, today)
+            seen_ids.add(offer_id)
+            reopened_count += int(reopened)
+            if reopened:
+                connection.execute(
+                    insert(events).values(
+                        date=today,
+                        instrument_id=None,
+                        kind="offer_reopened",
+                        text=f"Reopened {offer_id}",
+                        payload_json=json.dumps({"offer_id": offer_id}),
+                    )
+                )
+
+        if seen_ids:
+            missing = select(
+                offers_table.c.id,
+                offers_table.c.missed_runs,
+                offers_table.c.first_missed_at,
+            ).where(
+                offers_table.c.source == source.name,
+                offers_table.c.closed_at.is_(None),
+                offers_table.c.id.not_in(seen_ids),
             )
-        if previous_run:
-            conn.execute(
-                "UPDATE offers SET closed_at = ? WHERE source = ? "
-                "AND closed_at IS NULL "
-                "AND NOT EXISTS (SELECT 1 FROM run_offers current "
-                "WHERE current.run_id = ? AND current.offer_id = offers.id) "
-                "AND NOT EXISTS (SELECT 1 FROM run_offers previous "
-                "WHERE previous.run_id = ? AND previous.offer_id = offers.id)",
-                (today, source.name, run_id, previous_run["id"]),
-            )
-    conn.close()
-    typer.echo(f"Collected {len(offers)} offers from JustJoin.")
+            missing_rows = connection.execute(missing).mappings().all()
+            for row in missing_rows:
+                new_missed_runs = row["missed_runs"] + 1
+                connection.execute(
+                    update(offers_table)
+                    .where(offers_table.c.id == row["id"])
+                    .values(
+                        missed_runs=new_missed_runs,
+                        first_missed_at=row["first_missed_at"] or today,
+                        closed_at=(
+                            row["first_missed_at"] or today
+                            if new_missed_runs >= 2
+                            else None
+                        ),
+                    )
+                )
+            closed_count = sum(row["missed_runs"] == 1 for row in missing_rows)
+        else:
+            closed_count = 0
+    typer.echo(
+        f"Collected {len(offers)} offers from JustJoin "
+        f"({closed_count} closed, {reopened_count} reopened)."
+    )
 
 
 @app.command()
@@ -391,20 +475,41 @@ def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
 @app.command()
 def report(view: str = "default", days: int = 7, out: str | None = None) -> None:
     """Export an autonomous HTML report."""
-    from job_radar.db import connect
+    from job_radar.initialize import initialize
 
-    conn = connect()
+    initialize()
     root = Path(__file__).resolve().parents[2]
     output_dir = Path(out).expanduser() if out else root / "reports"
     output_dir.mkdir(parents=True, exist_ok=True)
     end = date.today()
     start = end - __import__("datetime").timedelta(days=days - 1)
-    rows = conn.execute(
-        "SELECT title, company, url, seniority, first_seen "
-        "FROM offers WHERE closed_at IS NULL ORDER BY first_seen DESC"
-    ).fetchall()
+    with get_engine().connect() as connection:
+        rows = (
+            connection.execute(
+                select(
+                    offers_table.c.title,
+                    offers_table.c.company,
+                    offers_table.c.url,
+                    offers_table.c.seniority,
+                    offers_table.c.first_seen,
+                )
+                .where(offers_table.c.closed_at.is_(None))
+                .order_by(offers_table.c.first_seen.desc())
+            )
+            .mappings()
+            .all()
+        )
     chart_js = (root / "src/job_radar/web/static/vendor/chart.umd.min.js").read_text()
-    data = json.dumps([dict(row) for row in rows], ensure_ascii=False)
+    data = json.dumps(
+        [
+            {
+                **dict(row),
+                "first_seen": row["first_seen"].isoformat(),
+            }
+            for row in rows
+        ],
+        ensure_ascii=False,
+    )
     safe_view = re.sub(r"[^a-zA-Z0-9_-]+", "-", view)
     output = (
         output_dir / f"job-radar_{safe_view}_{start.isoformat()}_{end.isoformat()}.html"
@@ -438,11 +543,26 @@ def desktop_link() -> None:
 @app.command()
 def status() -> None:
     """Show the latest collection runs."""
-    conn = connect()
-    rows = conn.execute(
-        "SELECT source, started_at, finished_at, offers_count, status, error "
-        "FROM runs ORDER BY id DESC LIMIT 20"
-    ).fetchall()
+    from job_radar.initialize import initialize
+
+    initialize()
+    with get_engine().connect() as connection:
+        rows = (
+            connection.execute(
+                select(
+                    runs.c.source,
+                    runs.c.started_at,
+                    runs.c.finished_at,
+                    runs.c.offers_count,
+                    runs.c.status,
+                    runs.c.error,
+                )
+                .order_by(runs.c.id.desc())
+                .limit(20)
+            )
+            .mappings()
+            .all()
+        )
     if not rows:
         typer.echo("No collection runs.")
         return
@@ -452,6 +572,215 @@ def status() -> None:
             f"{row['offers_count']} offers {row['status']}"
             f"{' — ' + row['error'] if row['error'] else ''}"
         )
+
+
+@app.command()
+def quality() -> None:
+    """Report JustJoin field coverage and normalization summaries."""
+    from job_radar.initialize import initialize
+
+    initialize()
+    source_filter = offers_table.c.source == JustJoinSource.name
+    active_filter = offers_table.c.closed_at.is_(None)
+    population = (source_filter, active_filter)
+    with get_engine().connect() as connection:
+        total = (
+            connection.scalar(
+                select(func.count()).select_from(offers_table).where(*population)
+            )
+            or 0
+        )
+        checks = {
+            "salary": exists(
+                select(1).where(salaries_table.c.offer_id == offers_table.c.id)
+            ),
+            "skills": exists(
+                select(1).where(skills_table.c.offer_id == offers_table.c.id)
+            ),
+            "level": offers_table.c.seniority != "unknown",
+            "city": exists(
+                select(1).where(
+                    offer_locations.c.offer_id == offers_table.c.id,
+                    offer_locations.c.city.not_in(("", "unknown", "Remote")),
+                )
+            ),
+            "contract": exists(
+                select(1).where(
+                    salaries_table.c.offer_id == offers_table.c.id,
+                    salaries_table.c.contract != "unknown",
+                )
+            ),
+            "language": exists(
+                select(1).where(offer_languages.c.offer_id == offers_table.c.id)
+            ),
+            "company_type": offers_table.c.company_type != "unknown",
+        }
+        typer.echo(f"JustJoin active offers: {total}")
+        typer.echo("Field coverage:")
+        for field, check in checks.items():
+            count = (
+                connection.scalar(
+                    select(func.count())
+                    .select_from(offers_table)
+                    .where(*population, check)
+                )
+                or 0
+            )
+            percentage = count * 100 / total if total else 0
+            typer.echo(f"  {field}: {count}/{total} ({percentage:.1f}%)")
+
+        false_locations = (
+            connection.scalar(
+                select(func.count(func.distinct(offer_locations.c.offer_id)))
+                .select_from(
+                    offer_locations.join(
+                        offers_table, offers_table.c.id == offer_locations.c.offer_id
+                    )
+                )
+                .where(*population, offer_locations.c.is_poland.is_(False))
+            )
+            or 0
+        )
+        typer.echo(f"Vacancies with is_poland=false: {false_locations}")
+
+        company_rows = (
+            connection.execute(
+                select(
+                    offers_table.c.company,
+                    offers_table.c.company_type,
+                    func.count().label("count"),
+                )
+                .where(*population)
+                .group_by(offers_table.c.company, offers_table.c.company_type)
+                .order_by(func.count().desc())
+                .limit(10)
+            )
+            .mappings()
+            .all()
+        )
+        typer.echo("Top 10 companies:")
+        for row in company_rows:
+            typer.echo(f"  {row['company']}: {row['count']} ({row['company_type']})")
+
+        language_rows = (
+            connection.execute(
+                select(offer_languages.c.language, func.count().label("count"))
+                .select_from(
+                    offer_languages.join(
+                        offers_table, offers_table.c.id == offer_languages.c.offer_id
+                    )
+                )
+                .where(*population)
+                .group_by(offer_languages.c.language)
+                .order_by(func.count().desc())
+            )
+            .mappings()
+            .all()
+        )
+        typer.echo("Languages:")
+        for row in language_rows:
+            typer.echo(f"  {row['language']}: {row['count']}")
+
+
+@app.command()
+def inspect(sample: int = typer.Option(10, "--sample", min=1, max=100)) -> None:
+    """Show random normalized JustJoin offers for data-quality review."""
+    from job_radar.initialize import initialize
+
+    initialize()
+    with get_engine().connect() as connection:
+        samples = (
+            connection.execute(
+                select(offers_table)
+                .where(
+                    offers_table.c.source == JustJoinSource.name,
+                    offers_table.c.closed_at.is_(None),
+                )
+                .order_by(func.random())
+                .limit(sample)
+            )
+            .mappings()
+            .all()
+        )
+        for offer in samples:
+            locations = (
+                connection.execute(
+                    select(offer_locations)
+                    .where(offer_locations.c.offer_id == offer["id"])
+                    .order_by(offer_locations.c.city)
+                )
+                .mappings()
+                .all()
+            )
+            salary_rows = (
+                connection.execute(
+                    select(salaries_table)
+                    .where(salaries_table.c.offer_id == offer["id"])
+                    .order_by(
+                        salaries_table.c.contract,
+                        salaries_table.c.period,
+                        salaries_table.c.gross_net,
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            skill_rows = (
+                connection.execute(
+                    select(skills_table)
+                    .where(skills_table.c.offer_id == offer["id"])
+                    .order_by(skills_table.c.kind, skills_table.c.skill)
+                    .limit(5)
+                )
+                .mappings()
+                .all()
+            )
+            language_rows = (
+                connection.execute(
+                    select(offer_languages)
+                    .where(offer_languages.c.offer_id == offer["id"])
+                    .order_by(offer_languages.c.language)
+                )
+                .mappings()
+                .all()
+            )
+            cities = (
+                ", ".join(
+                    f"{item['city']} (PL={bool(item['is_poland'])})"
+                    for item in locations
+                )
+                or "unknown"
+            )
+            typer.echo(
+                f"{offer['title']} | {offer['company']} | {cities} | "
+                f"{offer['seniority']} | {offer['company_type']}"
+            )
+            typer.echo(f"  {offer['url']}")
+            for salary in salary_rows:
+                typer.echo(
+                    "  salary: "
+                    f"{salary['contract']} {salary['gross_net']} "
+                    f"{salary['min_pln_month'] or '?'}–{salary['max_pln_month'] or '?'} "
+                    "PLN/month, "
+                    f"{salary['min_pln_hour'] or '?'}–{salary['max_pln_hour'] or '?'} "
+                    "PLN/hour"
+                )
+            typer.echo(
+                "  skills: "
+                + ", ".join(
+                    f"{skill['skill']} ({skill['kind']})" for skill in skill_rows
+                )
+            )
+            typer.echo(
+                "  languages: "
+                + (
+                    ", ".join(
+                        f"{language['language']} {language['level']}"
+                        for language in language_rows
+                    )
+                    or "not specified"
+                )
+            )
 
 
 @app.command()

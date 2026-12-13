@@ -25,7 +25,7 @@ class JustJoinSource(Source):
     def fetch(self) -> list[RawOffer]:
         owns_client = self.client is None
         client = self.client or httpx.Client(
-            headers={"User-Agent": "job-radar/0.1 (local IT vacancy analysis)"},
+            headers={"User-Agent": "job-radar/1.0 (personal research)"},
             timeout=30,
             follow_redirects=True,
         )
@@ -138,16 +138,24 @@ class JustJoinSource(Source):
             raw_skills = item.get(field)
             if isinstance(raw_skills, list):
                 skills.extend(
-                    {"name": skill["name"], "kind": kind}
+                    {
+                        "name": skill["name"],
+                        "kind": kind,
+                        "level": skill.get("level"),
+                    }
                     for skill in raw_skills
                     if isinstance(skill, dict) and isinstance(skill.get("name"), str)
                 )
 
         languages = item.get("languages")
-        language = (
-            ", ".join(str(value) for value in languages)
+        normalized_languages = (
+            [
+                {"code": language["code"], "level": language.get("level") or "unknown"}
+                for language in languages
+                if isinstance(language, dict) and isinstance(language.get("code"), str)
+            ]
             if isinstance(languages, list)
-            else ""
+            else []
         )
         return RawOffer(
             external_id=slug,
@@ -157,9 +165,10 @@ class JustJoinSource(Source):
             company=str(item.get("companyName") or "unknown"),
             seniority=str(item.get("experienceLevel") or "unknown"),
             work_mode=str(item.get("workplaceType") or "unknown"),
-            language_of_ad=language or "unknown",
+            language_of_ad="unknown",
             city=str(city or ""),
             locations=locations or ([{"city": city}] if city else []),
+            languages=normalized_languages,
             salaries=[entry for entry in employment_types if isinstance(entry, dict)],
             skills=skills,
         )

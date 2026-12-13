@@ -9,7 +9,7 @@ def normalize_contract(value: str | Iterable[str] | None) -> str:
     values = [value] if isinstance(value, str) else list(value)
     if any(not isinstance(item, str) for item in values):
         return "unknown"
-    text = ", ".join(values).lower()
+    text = ", ".join(item.strip() for item in values if item.strip()).lower()
     if "any" in text:
         return "any"
 

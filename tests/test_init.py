@@ -2,7 +2,6 @@ import sqlalchemy as sa
 
 from job_radar.config import get_settings
 from job_radar.database import get_engine
-from job_radar.db import connect as connect_legacy
 from job_radar.initialize import initialize
 from job_radar.schema import metadata
 
@@ -21,24 +20,11 @@ def test_init_creates_schema_and_seeds_configuration(tmp_path, monkeypatch):
         assert set(table_names) <= set(inspector.get_table_names())
         with engine.connect() as connection:
             assert connection.scalar(sa.text("SELECT COUNT(*) FROM instruments")) == 21
-            assert connection.scalar(sa.text("SELECT COUNT(*) FROM companies")) == 23
-
-        monkeypatch.setattr("job_radar.db.DB_PATH", database_path)
-        legacy_connection = connect_legacy()
-        try:
+            assert connection.scalar(sa.text("SELECT COUNT(*) FROM companies")) == 49
             offer_columns = {
-                row["name"]
-                for row in legacy_connection.execute("PRAGMA table_info(offers)")
+                column["name"] for column in inspector.get_columns("offers")
             }
-            assert {"description", "language_of_ad", "status"} <= offer_columns
-            assert (
-                legacy_connection.execute("SELECT COUNT(*) FROM run_offers").fetchone()[
-                    0
-                ]
-                == 0
-            )
-        finally:
-            legacy_connection.close()
+            assert {"first_missed_at", "missed_runs", "ad_language"} <= offer_columns
     finally:
         get_engine().dispose()
         get_engine.cache_clear()
