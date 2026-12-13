@@ -2,7 +2,7 @@ import datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from typer.testing import CliRunner
 
 from job_radar.cli import app
@@ -16,6 +16,7 @@ from job_radar.schema import (
     events,
     fx_rates,
     intraday_metrics,
+    offer_contracts,
     offers,
     runs,
     salaries,
@@ -142,9 +143,9 @@ def test_quick_collect_closes_after_three_misses_and_skips_existing_normalizatio
     normalize_calls = []
     original_normalize = cli._normalize_offer
 
-    def count_normalization(offer, connection, rate_date):
+    def count_normalization(offer, *args):
         normalize_calls.append(offer.external_id)
-        return original_normalize(offer, connection, rate_date)
+        return original_normalize(offer, *args)
 
     monkeypatch.setattr(cli, "_normalize_offer", count_normalization)
     runner = CliRunner()
@@ -416,9 +417,7 @@ def test_collect_computes_instrument_daily_metrics(database, monkeypatch) -> Non
 
     payload = TestClient(web_app).get("/api/instrument/PY").json()
     assert payload["total"] == 2
-    assert all(
-        skill["type"] != "language" for skill in payload["technical_skills"]
-    )
+    assert all(skill["type"] != "language" for skill in payload["technical_skills"])
     assert [skill["skill"] for skill in payload["technical_skills"]] == [
         "Docker",
         "PyTorch",
@@ -454,9 +453,7 @@ def test_collect_computes_instrument_daily_metrics(database, monkeypatch) -> Non
     ]
 
     directions = TestClient(web_app).get("/api/ai/directions?period=10").json()
-    direction_points = {
-        item["id"]: item["points"] for item in directions["directions"]
-    }
+    direction_points = {item["id"]: item["points"] for item in directions["directions"]}
     assert direction_points["machine_learning"][0]["value"] == 1
     assert direction_points["genai"][0]["value"] == 1
     with database.connect() as connection:
@@ -473,9 +470,7 @@ def test_collect_computes_instrument_daily_metrics(database, monkeypatch) -> Non
     )
     quick_result = CliRunner().invoke(app, ["collect", "--quick"])
     assert quick_result.exit_code == 0, quick_result.output
-    hourly_directions = TestClient(web_app).get(
-        "/api/ai/directions?period=10"
-    ).json()
+    hourly_directions = TestClient(web_app).get("/api/ai/directions?period=10").json()
     hourly_points = {
         item["id"]: item["points"] for item in hourly_directions["directions"]
     }
@@ -577,3 +572,56 @@ def test_quick_collect_does_not_store_empty_salary_median(
         ).all()
     assert salary_rows == []
     assert active_rows == [(1.0,)]
+
+
+def _count_statements(engine):
+    from sqlalchemy import event
+
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    return statements, lambda: event.remove(engine, "before_cursor_execute", record)
+
+
+@pytest.mark.parametrize("size", [5, 60])
+def test_collection_writes_in_batches_regardless_of_offer_count(
+    database, monkeypatch, size
+) -> None:
+    offers_batch = [
+        _offer(f"bulk-{index}", (20000, 25000) if index % 2 else None)
+        for index in range(size)
+    ]
+    rounds = [offers_batch, offers_batch[: size - 1]]
+    monkeypatch.setattr(JustJoinSource, "fetch", lambda self: rounds.pop(0))
+    runner = CliRunner()
+    first = runner.invoke(app, ["collect", "--quick"])
+    assert first.exit_code == 0, first.output
+    statements, stop = _count_statements(database)
+    try:
+        second = runner.invoke(app, ["collect", "--quick"])
+    finally:
+        stop()
+    assert second.exit_code == 0, second.output
+    writes = [
+        statement
+        for statement in statements
+        if statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+        and " instruments " not in f" {statement} "
+    ]
+    assert len(writes) < 12, writes
+    with database.connect() as connection:
+        stored = connection.execute(select(func.count()).select_from(offers)).scalar()
+        missed = connection.execute(
+            select(offers.c.missed_runs).where(
+                offers.c.id == f"justjoin:bulk-{size - 1}"
+            )
+        ).scalar()
+        contracts = connection.execute(
+            select(func.count()).select_from(offer_contracts)
+        ).scalar()
+    assert stored == size
+    assert missed == 1
+    assert contracts == size // 2

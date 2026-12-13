@@ -3,11 +3,11 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 
 from alembic import context
-from job_radar.config import get_settings
+from job_radar.database import database_url
 from job_radar.schema import metadata
 
 config = context.config
-config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
+config.set_main_option("sqlalchemy.url", database_url(unpooled=True).replace("%", "%%"))
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 

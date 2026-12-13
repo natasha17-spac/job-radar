@@ -1,14 +1,18 @@
+import functools
+import inspect
+import logging
+import time
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
-from threading import Lock
+from threading import Lock, Thread
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import case, distinct, func, or_, select
 from sqlalchemy import true as sa_true
 
 from job_radar.ai_directions import AI_DIRECTIONS
@@ -36,6 +40,61 @@ app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=WEB_DIR / "templates")
 manual_update_lock = Lock()
 manual_update = {"status": "idle", "error": None}
+logger = logging.getLogger(__name__)
+
+CACHE_VERSION_TTL_SECONDS = 60
+response_cache: dict = {}
+cache_state = {"version": None, "checked_at": 0.0, "warmed": None}
+cache_lock = Lock()
+
+
+def _cache_enabled() -> bool:
+    return get_engine().dialect.name != "sqlite"
+
+
+def _read_data_version():
+    with get_engine().connect() as connection:
+        return (
+            connection.execute(select(func.max(runs.c.id))).scalar(),
+            connection.execute(select(func.max(intraday_metrics.c.ts))).scalar(),
+        )
+
+
+def _data_version(force: bool = False):
+    now = time.monotonic()
+    with cache_lock:
+        fresh = now - cache_state["checked_at"] < CACHE_VERSION_TTL_SECONDS
+        if fresh and not force:
+            return cache_state["version"]
+    version = _read_data_version()
+    with cache_lock:
+        if version != cache_state["version"]:
+            response_cache.clear()
+        cache_state["version"] = version
+        cache_state["checked_at"] = now
+    return version
+
+
+def _cached(function):
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        if not _cache_enabled():
+            return function(*args, **kwargs)
+        bound = signature.bind_partial(*args, **kwargs)
+        key = (function.__name__, tuple(sorted(bound.arguments.items())))
+        version = _data_version()
+        with cache_lock:
+            hit = response_cache.get(key)
+        if hit is not None and hit[0] == version:
+            return hit[1]
+        result = function(*args, **kwargs)
+        with cache_lock:
+            response_cache[key] = (version, result)
+        return result
+
+    return wrapper
 
 
 @app.get("/health")
@@ -95,18 +154,74 @@ def manual_update_status():
         return dict(manual_update)
 
 
-def _skill_panel(category: str, skill_type: str) -> str | None:
-    if category in {"language", "duty"} or skill_type in {
-        "language",
-        "spoken_language",
-    }:
-        return None
-    if category == "soft" or skill_type == "management":
-        return "soft"
-    if skill_type in NON_TECHNICAL_TYPES:
-        return None
-    return "technical"
+def _skill_panel_column(category, skill_type):
+    return case(
+        (
+            or_(
+                category.in_(["language", "duty"]),
+                skill_type.in_(["language", "spoken_language"]),
+            ),
+            None,
+        ),
+        (or_(category == "soft", skill_type == "management"), "soft"),
+        (skill_type.in_(sorted(NON_TECHNICAL_TYPES)), None),
+        else_="technical",
+    )
 
+
+def _skill_breakdown(connection, representative_ids, total: int, limit: int = 20):
+    base = (
+        select(
+            skills.c.offer_id,
+            skills.c.skill,
+            skills.c.kind,
+            skills.c.skill_type,
+            _skill_panel_column(skills.c.category, skills.c.skill_type).label("panel"),
+        )
+        .where(skills.c.offer_id.in_(representative_ids))
+        .subquery()
+    )
+    offers_count = func.count(distinct(base.c.offer_id))
+    required_count = func.count(
+        distinct(case((base.c.kind == "required", base.c.offer_id)))
+    )
+    panels = {}
+    for panel in ("technical", "soft"):
+        rows = connection.execute(
+            select(
+                base.c.skill,
+                func.min(base.c.skill_type).label("skill_type"),
+                offers_count.label("count"),
+                required_count.label("required"),
+            )
+            .where(base.c.panel == panel)
+            .group_by(base.c.skill)
+            .order_by(offers_count.desc(), base.c.skill)
+            .limit(limit)
+        ).mappings()
+        panels[panel] = [
+            {
+                "skill": row["skill"],
+                "type": row["skill_type"],
+                "type_label": skill_type_label(row["skill_type"]),
+                "count": row["count"],
+                "required": row["required"],
+                "nice": row["count"] - row["required"],
+                "share": row["count"] * 100 / total if total else 0.0,
+            }
+            for row in rows
+        ]
+    per_offer = (
+        connection.execute(
+            select(func.count(distinct(base.c.skill)))
+            .where(base.c.panel == "technical", base.c.kind == "required")
+            .group_by(base.c.offer_id)
+        )
+        .scalars()
+        .all()
+    )
+    counts = list(per_offer) + [0] * max(0, total - len(per_offer))
+    return panels, _tech_skill_stats(counts)
 
 NEW_OFFERS_WINDOW_DAYS = 7
 
@@ -140,32 +255,6 @@ def _contract_group(contracts: set[str]) -> str:
     return "other"
 
 
-def _merge_skill_kinds(skill_dedupe_keys: dict, skill_types: dict, total: int) -> dict:
-    merged = {"technical": {}, "soft": {}}
-    for (panel, skill, kind), dedupe_keys in skill_dedupe_keys.items():
-        entry = merged[panel].setdefault(skill, {"required": set(), "nice": set()})
-        entry["required" if kind == "required" else "nice"] |= dedupe_keys
-    result = {}
-    for panel, by_skill in merged.items():
-        rows = []
-        for skill, entry in by_skill.items():
-            offers = entry["required"] | entry["nice"]
-            rows.append(
-                {
-                    "skill": skill,
-                    "type": skill_types[skill],
-                    "type_label": skill_type_label(skill_types[skill]),
-                    "count": len(offers),
-                    "required": len(entry["required"]),
-                    "nice": len(entry["nice"] - entry["required"]),
-                    "share": len(offers) * 100 / total if total else 0.0,
-                }
-            )
-        rows.sort(key=lambda item: (-item["count"], item["skill"]))
-        result[panel] = rows
-    return result
-
-
 def _tech_skill_stats(counts: list[int]) -> dict:
     if not counts:
         return {"offers": 0, "median": None, "mean": None}
@@ -191,6 +280,7 @@ def _metric_value(connection, ticker: str, metric: str, segment: str):
 
 
 @app.get("/api/terminal")
+@_cached
 def terminal_data(
     metric: str = "active",
     segment: str = "all",
@@ -276,6 +366,7 @@ def terminal_data(
 
 
 @app.get("/api/instrument/{ticker}")
+@_cached
 def instrument_detail(ticker: str):
     today = date.today()
     with get_engine().connect() as connection:
@@ -288,44 +379,49 @@ def instrument_detail(ticker: str):
         )
         if instrument is None:
             raise HTTPException(status_code=404, detail="Instrument not found")
-        offer_ids = (
-            connection.execute(
+        open_ids = select(offers.c.id).where(
+            offers.c.id.in_(
                 select(offer_instruments.c.offer_id).where(
                     offer_instruments.c.instrument_id == instrument["id"]
                 )
-            )
-            .scalars()
-            .all()
+            ),
+            offers.c.closed_at.is_(None),
         )
-        if not offer_ids:
-            offer_ids = []
-        offer_rows = (
-            connection.execute(
-                select(offers).where(
-                    offers.c.id.in_(offer_ids), offers.c.closed_at.is_(None)
-                )
-            )
-            .mappings()
-            .all()
-            if offer_ids
-            else []
-        )
-        offer_rows = [dict(row) for row in offer_rows]
+        offer_rows = [
+            dict(row)
+            for row in connection.execute(
+                select(
+                    offers.c.id,
+                    offers.c.dedupe_key,
+                    offers.c.company,
+                    offers.c.company_type,
+                    offers.c.seniority,
+                    offers.c.work_mode,
+                    offers.c.category,
+                    offers.c.first_seen,
+                ).where(offers.c.id.in_(open_ids))
+            ).mappings()
+        ]
         unique = {}
-        for row in offer_rows:
+        for row in sorted(offer_rows, key=lambda item: item["id"]):
             unique.setdefault(row["dedupe_key"], row)
         unique_rows = list(unique.values())
         total = len(unique_rows)
         unique_ids = [row["id"] for row in unique_rows]
-        salary_rows = (
-            connection.execute(
-                select(salaries).where(salaries.c.offer_id.in_(unique_ids))
+        unique_id_set = set(unique_ids)
+        salary_rows = [
+            row
+            for row in (
+                connection.execute(
+                    select(salaries).where(salaries.c.offer_id.in_(open_ids))
+                )
+                .mappings()
+                .all()
+                if unique_ids
+                else []
             )
-            .mappings()
-            .all()
-            if unique_ids
-            else []
-        )
+            if row["offer_id"] in unique_id_set
+        ]
         salary_values = Counter()
         for salary in salary_rows:
             salary_values[salary["offer_id"]] += 1
@@ -377,52 +473,32 @@ def instrument_detail(ticker: str):
                 )
 
         unique_by_id = {row["id"]: row for row in unique_rows}
-        skill_rows = (
-            connection.execute(
-                select(
-                    skills.c.offer_id,
-                    skills.c.skill,
-                    skills.c.kind,
-                    skills.c.category,
-                    skills.c.skill_type,
-                ).where(skills.c.offer_id.in_(unique_ids))
-            )
-            .mappings()
-            .all()
-            if unique_ids
-            else []
+        representative_ids = (
+            select(func.min(offers.c.id))
+            .where(offers.c.id.in_(open_ids))
+            .group_by(offers.c.dedupe_key)
         )
-        skill_dedupe_keys = {}
-        skill_types = {}
-        required_by_offer = {row["dedupe_key"]: set() for row in unique_rows}
-        for row in skill_rows:
-            panel = _skill_panel(row["category"], row["skill_type"])
-            if panel is None:
-                continue
-            key = (panel, row["skill"], row["kind"])
-            dedupe_key = unique_by_id[row["offer_id"]]["dedupe_key"]
-            skill_dedupe_keys.setdefault(key, set()).add(dedupe_key)
-            skill_types[row["skill"]] = row["skill_type"]
-            if panel == "technical" and row["kind"] == "required":
-                required_by_offer[dedupe_key].add(row["skill"])
-        tech_skill_stats = _tech_skill_stats(
-            [len(names) for names in required_by_offer.values()]
+        skills_by_panel, tech_skill_stats = _skill_breakdown(
+            connection, representative_ids, total
         )
-        skills_by_panel = _merge_skill_kinds(skill_dedupe_keys, skill_types, total)
 
-        language_rows = (
-            connection.execute(
-                select(
-                    offer_languages.c.offer_id,
-                    offer_languages.c.language,
-                    offer_languages.c.level,
-                ).where(offer_languages.c.offer_id.in_(unique_ids))
+        language_rows = [
+            row
+            for row in (
+                connection.execute(
+                    select(
+                        offer_languages.c.offer_id,
+                        offer_languages.c.language,
+                        offer_languages.c.level,
+                    ).where(offer_languages.c.offer_id.in_(open_ids))
+                )
+                .mappings()
+                .all()
+                if unique_ids
+                else []
             )
-            .mappings()
-            .all()
-            if unique_ids
-            else []
-        )
+            if row["offer_id"] in unique_id_set
+        ]
         level_by_language_offer = {}
         for row in language_rows:
             dedupe_key = unique_by_id[row["offer_id"]]["dedupe_key"]
@@ -476,18 +552,17 @@ def instrument_detail(ticker: str):
         contracts_by_key = {row["dedupe_key"]: set() for row in unique_rows}
         for row in (
             connection.execute(
-                select(offer_contracts).where(
-                    offer_contracts.c.offer_id.in_(unique_ids)
-                )
+                select(offer_contracts).where(offer_contracts.c.offer_id.in_(open_ids))
             )
             .mappings()
             .all()
             if unique_ids
             else []
         ):
-            contracts_by_key[unique_by_id[row["offer_id"]]["dedupe_key"]].add(
-                row["contract"]
-            )
+            if row["offer_id"] in unique_id_set:
+                contracts_by_key[unique_by_id[row["offer_id"]]["dedupe_key"]].add(
+                    row["contract"]
+                )
         for salary in salary_rows:
             if salary["contract"] != "unknown":
                 contracts_by_key[unique_by_id[salary["offer_id"]]["dedupe_key"]].add(
@@ -534,8 +609,8 @@ def instrument_detail(ticker: str):
         "total": total,
         "metrics": card_metrics,
         "salary_medians": matrix,
-        "technical_skills": skills_by_panel["technical"][:20],
-        "soft_skills": skills_by_panel["soft"][:20],
+        "technical_skills": skills_by_panel["technical"],
+        "soft_skills": skills_by_panel["soft"],
         "tech_skill_stats": tech_skill_stats,
         "languages": languages,
         "shares": {
@@ -549,6 +624,7 @@ def instrument_detail(ticker: str):
 
 
 @app.get("/api/ai/directions")
+@_cached
 def ai_direction_history(period: int = Query(default=90, ge=1, le=365)):
     today = date.today()
     start = today - timedelta(days=period - 1)
@@ -674,6 +750,7 @@ SALARY_SEGMENTS = ("all", "junior", "mid", "senior", "lead")
 
 
 @app.get("/api/candles")
+@_cached
 def candle_data(
     ticker: str,
     metric: str = "active",
@@ -947,3 +1024,58 @@ def candle_data(
             for row in approx_rows
         ],
     }
+
+
+WARM_TERMINAL_METRICS = (
+    "active",
+    "ads",
+    "salary_b2b_month",
+    "salary_disclosed_share",
+    "junior_share",
+    "remote_share",
+)
+
+
+def _warm_cache_once() -> None:
+    version = _data_version(force=True)
+    with cache_lock:
+        if cache_state["warmed"] == version:
+            return
+    with get_engine().connect() as connection:
+        tickers = (
+            connection.execute(
+                select(instruments.c.ticker)
+                .where(instruments.c.visible.is_(True))
+                .order_by(instruments.c.position)
+            )
+            .scalars()
+            .all()
+        )
+    for metric in WARM_TERMINAL_METRICS:
+        segment = "mid" if metric == "salary_b2b_month" else "all"
+        terminal_data(metric=metric, segment=segment, period=60)
+    for metric, segment in (("active", "all"), ("salary_b2b_month", "all")):
+        terminal_data(metric=metric, segment=segment, period=30)
+    ai_direction_history(period=30)
+    for ticker in tickers:
+        instrument_detail(ticker=ticker)
+        candle_data(
+            ticker=ticker, metric="active", segment="all", timeframe="1h", period=30
+        )
+    with cache_lock:
+        cache_state["warmed"] = version
+
+
+def _warm_cache_forever() -> None:
+    while True:
+        try:
+            _warm_cache_once()
+        except Exception:
+            logger.exception("Cache warm-up failed")
+        time.sleep(CACHE_VERSION_TTL_SECONDS)
+
+
+@app.on_event("startup")
+def start_cache_warmer() -> None:
+    if _cache_enabled():
+        Thread(target=_warm_cache_forever, name="cache-warmer", daemon=True).start()

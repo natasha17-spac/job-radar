@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 import typer
-from sqlalchemy import delete, exists, func, insert, select, update
+from sqlalchemy import bindparam, delete, exists, func, insert, select, update
 
 from job_radar.config import get_settings
 from job_radar.database import get_engine
@@ -68,7 +68,9 @@ def _amount(entry: dict, bound: str) -> float | None:
         raise RuntimeError(f"Invalid JustJoin salary amount: {value!r}") from exc
 
 
-def _normalized_salaries(offer: RawOffer, connection, rate_date: date) -> list[dict]:
+def _normalized_salaries(
+    offer: RawOffer, connection, rate_date: date, rate_cache: dict | None = None
+) -> list[dict]:
     originals = [
         entry
         for entry in offer.salaries
@@ -89,7 +91,12 @@ def _normalized_salaries(offer: RawOffer, connection, rate_date: date) -> list[d
         currency = str(entry.get("currency") or "PLN").upper()
         raw_min = _amount(entry, "from")
         raw_max = _amount(entry, "to")
-        currency_rate = rate_to_pln(connection, currency, rate_date)
+        if rate_cache is None:
+            currency_rate = rate_to_pln(connection, currency, rate_date)
+        else:
+            if currency not in rate_cache:
+                rate_cache[currency] = rate_to_pln(connection, currency, rate_date)
+            currency_rate = rate_cache[currency]
         min_month, min_hour = (
             salary_to_monthly(raw_min, period, currency, currency_rate)
             if raw_min is not None
@@ -281,19 +288,38 @@ def _normalized_contracts(offer: RawOffer) -> list[str]:
     return sorted(contracts)
 
 
-def _replace_contracts(connection, offer_id: str, contracts: list[str]) -> None:
-    connection.execute(
-        delete(offer_contracts).where(offer_contracts.c.offer_id == offer_id)
-    )
-    if contracts:
+def _sync_contracts(connection, offers_by_id: dict[str, RawOffer]) -> None:
+    desired = {
+        offer_id: set(_normalized_contracts(offer))
+        for offer_id, offer in offers_by_id.items()
+    }
+    stored: dict[str, set[str]] = {offer_id: set() for offer_id in desired}
+    for chunk in _chunks(desired):
+        for offer_id, contract in connection.execute(
+            select(offer_contracts.c.offer_id, offer_contracts.c.contract).where(
+                offer_contracts.c.offer_id.in_(chunk)
+            )
+        ):
+            stored[offer_id].add(contract)
+    changed = [
+        offer_id for offer_id in desired if desired[offer_id] != stored[offer_id]
+    ]
+    for chunk in _chunks(changed):
         connection.execute(
-            insert(offer_contracts),
-            [{"offer_id": offer_id, "contract": contract} for contract in contracts],
+            delete(offer_contracts).where(offer_contracts.c.offer_id.in_(chunk))
         )
+    rows = [
+        {"offer_id": offer_id, "contract": contract}
+        for offer_id in changed
+        for contract in sorted(desired[offer_id])
+    ]
+    for chunk in _chunks(rows):
+        connection.execute(insert(offer_contracts), chunk)
 
-
-def _normalize_offer(offer: RawOffer, connection, rate_date: date) -> dict:
-    salaries = _normalized_salaries(offer, connection, rate_date)
+def _normalize_offer(
+    offer: RawOffer, connection, rate_date: date, rate_cache: dict | None = None
+) -> dict:
+    salaries = _normalized_salaries(offer, connection, rate_date, rate_cache)
     skills = _normalized_skills(offer)
     first_salary = next(
         (
@@ -323,34 +349,18 @@ def _normalize_offer(offer: RawOffer, connection, rate_date: date) -> dict:
     }
 
 
-def _store_offer(connection, offer: RawOffer, today: date) -> tuple[str, bool]:
-    normalized = _normalize_offer(offer, connection, today)
-    offer_id = f"{offer.source}:{offer.external_id}"
-    existing_offer = (
-        connection.execute(
-            select(
-                offers_table.c.id,
-                offers_table.c.closed_at,
-                offers_table.c.missed_runs,
-                offers_table.c.first_missed_at,
-            ).where(offers_table.c.id == offer_id)
-        )
-        .mappings()
-        .first()
-    )
-    reopened = bool(
-        existing_offer
-        and (
-            existing_offer["closed_at"] is not None or existing_offer["missed_runs"] > 0
-        )
-    )
-    description_hash = (
-        hashlib.sha256(offer.description.encode("utf-8")).hexdigest()
-        if offer.description
-        else None
-    )
-    values = {
-        "id": offer_id,
+BATCH_SIZE = 2000
+
+
+def _chunks(items, size: int = BATCH_SIZE):
+    items = list(items)
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def _offer_values(offer: RawOffer, normalized: dict, today: date) -> dict:
+    return {
+        "id": f"{offer.source}:{offer.external_id}",
         "source": offer.source,
         "url": offer.url,
         "title": offer.title,
@@ -360,7 +370,11 @@ def _store_offer(connection, offer: RawOffer, today: date) -> tuple[str, bool]:
         "work_mode": normalized["work_mode"],
         "ad_language": normalized["language_of_ad"],
         "category": offer.category,
-        "description_hash": description_hash,
+        "description_hash": (
+            hashlib.sha256(offer.description.encode("utf-8")).hexdigest()
+            if offer.description
+            else None
+        ),
         "first_seen": today,
         "last_seen": today,
         "published_at": offer.published_at,
@@ -369,53 +383,130 @@ def _store_offer(connection, offer: RawOffer, today: date) -> tuple[str, bool]:
         "first_missed_at": None,
         "dedupe_key": normalized["dedupe_key"],
     }
-    if existing_offer:
-        connection.execute(
-            update(offers_table)
-            .where(offers_table.c.id == offer_id)
-            .values(
-                **{key: value for key, value in values.items() if key != "first_seen"}
+
+
+def _store_offers(connection, offers: list[RawOffer], today: date) -> set[str]:
+    by_id = {f"{offer.source}:{offer.external_id}": offer for offer in offers}
+    if not by_id:
+        return set()
+    existing = {}
+    for chunk in _chunks(by_id):
+        for row in connection.execute(
+            select(
+                offers_table.c.id,
+                offers_table.c.closed_at,
+                offers_table.c.missed_runs,
+            ).where(offers_table.c.id.in_(chunk))
+        ).mappings():
+            existing[row["id"]] = row
+    reopened = {
+        offer_id
+        for offer_id, row in existing.items()
+        if row["closed_at"] is not None or row["missed_runs"] > 0
+    }
+
+    rate_cache: dict = {}
+    new_rows, updated_rows = [], []
+    children = {
+        offer_locations: [],
+        salaries_table: [],
+        skills_table: [],
+        offer_languages: [],
+        offer_contracts: [],
+    }
+    for offer_id, offer in by_id.items():
+        normalized = _normalize_offer(offer, connection, today, rate_cache)
+        values = _offer_values(offer, normalized, today)
+        if offer_id in existing:
+            values.pop("first_seen")
+            values["offer_key"] = values.pop("id")
+            updated_rows.append(values)
+        else:
+            new_rows.append(values)
+        children[offer_locations].extend(
+            {
+                "offer_id": offer_id,
+                "city": location["city"],
+                "country": location["country"],
+                "is_poland": bool(location["is_poland"]),
+            }
+            for location in normalized["locations"]
+        )
+        children[salaries_table].extend(
+            {"offer_id": offer_id, **salary} for salary in normalized["salaries"]
+        )
+        children[skills_table].extend(
+            {"offer_id": offer_id, **skill} for skill in normalized["skills"]
+        )
+        children[offer_languages].extend(
+            {"offer_id": offer_id, **language} for language in normalized["languages"]
+        )
+        children[offer_contracts].extend(
+            {"offer_id": offer_id, "contract": contract}
+            for contract in normalized["contracts"]
+        )
+
+    for chunk in _chunks(new_rows):
+        connection.execute(insert(offers_table), chunk)
+    if updated_rows:
+        statement = update(offers_table).where(
+            offers_table.c.id == bindparam("offer_key")
+        )
+        for chunk in _chunks(updated_rows):
+            connection.execute(statement, chunk)
+    for table, rows in children.items():
+        for chunk in _chunks(by_id):
+            connection.execute(delete(table).where(table.c.offer_id.in_(chunk)))
+        for chunk in _chunks(rows):
+            connection.execute(insert(table), chunk)
+    _insert_reopened_events(connection, reopened, today)
+    return reopened
+
+
+def _store_offer(connection, offer: RawOffer, today: date) -> tuple[str, bool]:
+    offer_id = f"{offer.source}:{offer.external_id}"
+    return offer_id, offer_id in _store_offers(connection, [offer], today)
+
+
+def _insert_reopened_events(connection, offer_ids: set[str], today: date) -> None:
+    rows = [
+        {
+            "date": today,
+            "instrument_id": None,
+            "kind": "offer_reopened",
+            "text": f"Reopened {offer_id}",
+            "payload_json": json.dumps({"offer_id": offer_id}),
+        }
+        for offer_id in sorted(offer_ids)
+    ]
+    for chunk in _chunks(rows):
+        connection.execute(insert(events), chunk)
+
+
+def _mark_missing(connection, missing_rows, today: date, close_after: int) -> set[str]:
+    groups: dict[tuple, list[str]] = {}
+    closed_ids = set()
+    for row in missing_rows:
+        missed_runs = row["missed_runs"] + 1
+        first_missed_at = row["first_missed_at"] or today
+        closed_at = first_missed_at if missed_runs >= close_after else None
+        groups.setdefault((missed_runs, first_missed_at, closed_at), []).append(
+            row["id"]
+        )
+        if closed_at is not None:
+            closed_ids.add(row["id"])
+    for (missed_runs, first_missed_at, closed_at), ids in groups.items():
+        for chunk in _chunks(ids):
+            connection.execute(
+                update(offers_table)
+                .where(offers_table.c.id.in_(chunk))
+                .values(
+                    missed_runs=missed_runs,
+                    first_missed_at=first_missed_at,
+                    closed_at=closed_at,
+                )
             )
-        )
-    else:
-        connection.execute(insert(offers_table).values(**values))
-
-    for table in (offer_locations, salaries_table, skills_table, offer_languages):
-        connection.execute(delete(table).where(table.c.offer_id == offer_id))
-
-    if normalized["locations"]:
-        connection.execute(
-            insert(offer_locations),
-            [
-                {
-                    "offer_id": offer_id,
-                    "city": location["city"],
-                    "country": location["country"],
-                    "is_poland": bool(location["is_poland"]),
-                }
-                for location in normalized["locations"]
-            ],
-        )
-    _replace_contracts(connection, offer_id, normalized["contracts"])
-    if normalized["salaries"]:
-        connection.execute(
-            insert(salaries_table),
-            [{"offer_id": offer_id, **salary} for salary in normalized["salaries"]],
-        )
-    if normalized["skills"]:
-        connection.execute(
-            insert(skills_table),
-            [{"offer_id": offer_id, **skill} for skill in normalized["skills"]],
-        )
-    if normalized["languages"]:
-        connection.execute(
-            insert(offer_languages),
-            [
-                {"offer_id": offer_id, **language}
-                for language in normalized["languages"]
-            ],
-        )
-    return offer_id, reopened
+    return closed_ids
 
 
 @app.command()
@@ -503,22 +594,8 @@ def collect(
             )
             return
 
-        seen_ids = set()
-        reopened_count = 0
-        for offer in offers:
-            offer_id, reopened = _store_offer(connection, offer, today)
-            seen_ids.add(offer_id)
-            reopened_count += int(reopened)
-            if reopened:
-                connection.execute(
-                    insert(events).values(
-                        date=today,
-                        instrument_id=None,
-                        kind="offer_reopened",
-                        text=f"Reopened {offer_id}",
-                        payload_json=json.dumps({"offer_id": offer_id}),
-                    )
-                )
+        seen_ids = {f"{offer.source}:{offer.external_id}" for offer in offers}
+        reopened_count = len(_store_offers(connection, offers, today))
 
         if seen_ids:
             missing = select(
@@ -531,22 +608,9 @@ def collect(
                 offers_table.c.id.not_in(seen_ids),
             )
             missing_rows = connection.execute(missing).mappings().all()
-            for row in missing_rows:
-                new_missed_runs = row["missed_runs"] + 1
-                connection.execute(
-                    update(offers_table)
-                    .where(offers_table.c.id == row["id"])
-                    .values(
-                        missed_runs=new_missed_runs,
-                        first_missed_at=row["first_missed_at"] or today,
-                        closed_at=(
-                            row["first_missed_at"] or today
-                            if new_missed_runs >= 2
-                            else None
-                        ),
-                    )
-                )
-            closed_count = sum(row["missed_runs"] == 1 for row in missing_rows)
+            closed_count = len(
+                _mark_missing(connection, missing_rows, today, close_after=2)
+            )
         else:
             closed_count = 0
         from job_radar.metrics import recompute_daily_metrics
@@ -649,38 +713,42 @@ def _collect_quick(engine, source, collected, started) -> None:
             else []
         )
         existing_by_id = {row["id"]: row for row in existing_rows}
-        new_ids: set[str] = set()
-        reopened_ids: set[str] = set()
-        for offer in collected:
-            offer_id = f"{offer.source}:{offer.external_id}"
-            existing = existing_by_id.get(offer_id)
-            if existing is None:
-                _store_offer(connection, offer, today)
-                new_ids.add(offer_id)
-                continue
-            if existing["closed_at"] is not None or existing["missed_runs"] > 0:
-                reopened_ids.add(offer_id)
+        new_offers = [
+            offer
+            for offer in collected
+            if f"{offer.source}:{offer.external_id}" not in existing_by_id
+        ]
+        new_ids = {f"{offer.source}:{offer.external_id}" for offer in new_offers}
+        _store_offers(connection, new_offers, today)
+        seen_offers = {
+            f"{offer.source}:{offer.external_id}": offer
+            for offer in collected
+            if f"{offer.source}:{offer.external_id}" in existing_by_id
+        }
+        reopened_ids = {
+            offer_id
+            for offer_id in seen_offers
+            if existing_by_id[offer_id]["closed_at"] is not None
+            or existing_by_id[offer_id]["missed_runs"] > 0
+        }
+        _insert_reopened_events(connection, reopened_ids, today)
+        by_category: dict[str, list[str]] = {}
+        for offer_id, offer in seen_offers.items():
+            by_category.setdefault(offer.category, []).append(offer_id)
+        for category, ids in by_category.items():
+            for chunk in _chunks(ids):
                 connection.execute(
-                    insert(events).values(
-                        date=today,
-                        instrument_id=None,
-                        kind="offer_reopened",
-                        text=f"Reopened {offer_id}",
-                        payload_json=json.dumps({"offer_id": offer_id}),
+                    update(offers_table)
+                    .where(offers_table.c.id.in_(chunk))
+                    .values(
+                        last_seen=today,
+                        closed_at=None,
+                        missed_runs=0,
+                        first_missed_at=None,
+                        category=category,
                     )
                 )
-            connection.execute(
-                update(offers_table)
-                .where(offers_table.c.id == offer_id)
-                .values(
-                    last_seen=today,
-                    closed_at=None,
-                    missed_runs=0,
-                    first_missed_at=None,
-                    category=offer.category,
-                )
-            )
-            _replace_contracts(connection, offer_id, _normalized_contracts(offer))
+        _sync_contracts(connection, seen_offers)
 
         missing_rows = (
             connection.execute(
@@ -697,21 +765,7 @@ def _collect_quick(engine, source, collected, started) -> None:
             .mappings()
             .all()
         )
-        closed_ids: set[str] = set()
-        for row in missing_rows:
-            missed_runs = row["missed_runs"] + 1
-            closed_at = (row["first_missed_at"] or today) if missed_runs >= 3 else None
-            connection.execute(
-                update(offers_table)
-                .where(offers_table.c.id == row["id"])
-                .values(
-                    missed_runs=missed_runs,
-                    first_missed_at=row["first_missed_at"] or today,
-                    closed_at=closed_at,
-                )
-            )
-            if closed_at is not None:
-                closed_ids.add(row["id"])
+        closed_ids = _mark_missing(connection, missing_rows, today, close_after=3)
 
         refresh_instrument_links(connection, collected_ids)
         metric_count = record_intraday_metrics(

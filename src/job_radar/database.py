@@ -7,8 +7,16 @@ from sqlalchemy.engine import Engine, make_url
 from job_radar.config import ROOT, get_settings
 
 
-def database_url() -> str:
-    url = make_url(get_settings().database_url)
+def database_url(unpooled: bool = False) -> str:
+    settings = get_settings()
+    raw = settings.database_url
+    if unpooled and settings.database_url_unpooled and not raw.startswith("sqlite"):
+        raw = settings.database_url_unpooled
+    if raw.startswith("postgres://"):
+        raw = "postgresql://" + raw.removeprefix("postgres://")
+    url = make_url(raw)
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+psycopg")
     if url.get_backend_name() == "sqlite" and url.database not in (None, ":memory:"):
         path = Path(url.database)
         if not path.is_absolute():
