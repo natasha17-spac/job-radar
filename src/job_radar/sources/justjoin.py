@@ -1,5 +1,5 @@
-import json
-import re
+import time
+from collections.abc import Callable
 
 import httpx
 
@@ -10,70 +10,156 @@ from job_radar.sources.base import Source
 class JustJoinSource(Source):
     name = "justjoin"
     base_url = "https://justjoin.it"
+    api_url = f"{base_url}/api/candidate-api"
+    page_size = 1000
+    request_delay = 1.2
+
+    def __init__(
+        self,
+        client: httpx.Client | None = None,
+        sleeper: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.client = client
+        self.sleeper = sleeper
 
     def fetch(self) -> list[RawOffer]:
-        response = httpx.get(
-            self.base_url,
+        owns_client = self.client is None
+        client = self.client or httpx.Client(
             headers={"User-Agent": "job-radar/0.1 (local IT vacancy analysis)"},
             timeout=30,
             follow_redirects=True,
         )
+        try:
+            categories = self._get_json(
+                client,
+                "/offers/categories/count",
+                {"sortBy": "publishedAt", "orderBy": "descending"},
+            )
+            if not isinstance(categories, list):
+                raise TypeError("JustJoin categories response is not a JSON list")
+
+            offers_by_slug: dict[str, RawOffer] = {}
+            for category in categories:
+                if not isinstance(category, dict) or not category.get("key"):
+                    raise RuntimeError("JustJoin returned a category without a key")
+                category_key = str(category["key"])
+                offset = 0
+                while True:
+                    payload = self._get_json(
+                        client,
+                        "/offers",
+                        {
+                            "categories": category_key,
+                            "from": offset,
+                            "itemsCount": self.page_size,
+                            "sortBy": "publishedAt",
+                            "orderBy": "descending",
+                        },
+                    )
+                    page, total, next_offset = self._parse_page(payload, offset)
+                    for item in page:
+                        offer = self._parse_offer(item)
+                        offers_by_slug.setdefault(offer.external_id, offer)
+                    if next_offset is None or next_offset >= total:
+                        break
+                    if next_offset <= offset:
+                        raise RuntimeError(
+                            f"JustJoin pagination did not advance for {category_key}"
+                        )
+                    offset = next_offset
+
+            if not offers_by_slug:
+                raise RuntimeError("JustJoin returned no offers across all categories")
+            return list(offers_by_slug.values())
+        finally:
+            if owns_client:
+                client.close()
+
+    def _get_json(
+        self,
+        client: httpx.Client,
+        path: str,
+        params: dict[str, str | int],
+    ) -> object:
+        self.sleeper(self.request_delay)
+        response = client.get(f"{self.api_url}{path}", params=params)
         response.raise_for_status()
-        html = response.text
-        offers = []
-        seen = set()
-        item_matches = re.findall(
-            r'<script[^>]+type="application/ld\+json"[^>]*>(.*?)</script>',
-            html,
-            re.DOTALL,
+        return response.json()
+
+    @staticmethod
+    def _parse_page(payload: object, offset: int) -> tuple[list[dict], int, int | None]:
+        if not isinstance(payload, dict):
+            raise TypeError("JustJoin offers response is not a JSON object")
+        data = payload.get("data")
+        meta = payload.get("meta")
+        if not isinstance(data, list) or not isinstance(meta, dict):
+            raise TypeError("JustJoin offers response is missing data or meta")
+        if not isinstance(meta.get("totalItems"), int) or not isinstance(
+            meta.get("from"), int
+        ):
+            raise TypeError("JustJoin offers response has invalid pagination metadata")
+        if meta["from"] != offset:
+            raise RuntimeError(
+                f"JustJoin returned offset {meta['from']} while requesting {offset}"
+            )
+        if any(not isinstance(item, dict) for item in data):
+            raise RuntimeError("JustJoin offers response contains a non-object offer")
+
+        next_page = meta.get("next")
+        next_offset = next_page.get("cursor") if isinstance(next_page, dict) else None
+        if next_offset is not None and not isinstance(next_offset, int):
+            raise RuntimeError("JustJoin offers response has an invalid next cursor")
+        if data and next_offset is None and offset + len(data) < meta["totalItems"]:
+            raise RuntimeError("JustJoin offers response ended before all pages")
+        return data, meta["totalItems"], next_offset
+
+    def _parse_offer(self, item: dict) -> RawOffer:
+        slug = item.get("slug")
+        if not isinstance(slug, str) or not slug:
+            raise RuntimeError("JustJoin offer is missing its JSON slug")
+
+        locations = item.get("locations")
+        if not isinstance(locations, list):
+            locations = []
+        locations = [location for location in locations if isinstance(location, dict)]
+        city = item.get("city") or next(
+            (location.get("city") for location in locations if location.get("city")),
+            "",
         )
-        hrefs = []
-        for match in item_matches:
-            try:
-                payload = json.loads(match)
-            except json.JSONDecodeError:
-                continue
-            items = (
-                payload.get("itemListElement", []) if isinstance(payload, dict) else []
-            )
-            for item in items:
-                url = item.get("url")
-                name = item.get("name")
-                if url and name:
-                    href = url.replace(self.base_url, "")
-                    hrefs.append((href, name))
-        if not hrefs:
-            hrefs = [
-                (href, "") for href in re.findall(r'href="(/job-offer/[^"]+)"', html)
-            ]
-        if not hrefs:
-            absolute_urls = re.findall(
-                r"https://justjoin\.it(/job-offer/[A-Za-z0-9_!~*'().;&=+$,%#@/?:-]+)",
-                html,
-            )
-            hrefs = [(href.rstrip('\\"'), "") for href in absolute_urls]
-        for href, parsed_title in hrefs:
-            if href in seen:
-                continue
-            seen.add(href)
-            slug = href.rsplit("/", 1)[-1]
-            title_match = re.search(
-                r'<a[^>]+href="' + re.escape(href) + r'"[^>]*>([^<]+)', html
-            )
-            title = parsed_title or (
-                title_match.group(1).strip() if title_match else slug.replace("-", " ")
-            )
-            parts = slug.split("-")
-            company = parts[0] if parts else "unknown"
-            offers.append(
-                RawOffer(
-                    external_id=slug,
-                    source=self.name,
-                    url=self.base_url + href,
-                    title=title,
-                    company=company,
+
+        employment_types = item.get("employmentTypes")
+        if not isinstance(employment_types, list):
+            employment_types = []
+        skills = []
+        for field, kind in (
+            ("requiredSkills", "required"),
+            ("niceToHaveSkills", "nice"),
+        ):
+            raw_skills = item.get(field)
+            if isinstance(raw_skills, list):
+                skills.extend(
+                    {"name": skill["name"], "kind": kind}
+                    for skill in raw_skills
+                    if isinstance(skill, dict) and isinstance(skill.get("name"), str)
                 )
-            )
-        if not offers:
-            raise RuntimeError("JustJoin HTML format changed: no offer cards found")
-        return offers
+
+        languages = item.get("languages")
+        language = (
+            ", ".join(str(value) for value in languages)
+            if isinstance(languages, list)
+            else ""
+        )
+        return RawOffer(
+            external_id=slug,
+            source=self.name,
+            url=f"{self.base_url}/job-offer/{slug}",
+            title=str(item.get("title") or "unknown"),
+            company=str(item.get("companyName") or "unknown"),
+            seniority=str(item.get("experienceLevel") or "unknown"),
+            work_mode=str(item.get("workplaceType") or "unknown"),
+            language_of_ad=language or "unknown",
+            city=str(city or ""),
+            locations=locations or ([{"city": city}] if city else []),
+            salaries=[entry for entry in employment_types if isinstance(entry, dict)],
+            skills=skills,
+        )

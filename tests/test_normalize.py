@@ -17,7 +17,9 @@ def test_currency_salary_conversion() -> None:
 
 
 def test_any_contract() -> None:
-    assert normalize_contract("B2B, Permanent") == "b2b"
+    assert normalize_contract("B2B, Permanent") == "any"
+    assert normalize_contract(["b2b", "permanent"]) == "any"
+    assert normalize_contract("B2B") == "b2b"
     assert normalize_contract("Any") == "any"
     assert normalize_contract(None) == "unknown"
 
@@ -26,6 +28,14 @@ def test_seniority_from_title() -> None:
     assert normalize_seniority(title="Senior Python Developer") == "senior"
     assert normalize_seniority(title="Junior QA") == "junior"
     assert normalize_seniority(title="Python Developer") == "unknown"
+    assert normalize_seniority("intern") == "junior"
+    assert normalize_seniority("manager") == "lead"
+
+
+def test_monthly_salary_to_hour() -> None:
+    month, hour = salary_to_monthly(16800, "month", "PLN", 1)
+    assert month == 16800
+    assert hour == 100
 
 
 def test_dedupe_across_cities() -> None:

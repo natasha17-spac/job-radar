@@ -1,3 +1,4 @@
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -5,10 +6,14 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def classify_company(company: str, description: str = "") -> str:
+@lru_cache(maxsize=1)
+def _companies() -> dict:
     path = ROOT / "config" / "companies.yaml"
-    companies = yaml.safe_load(path.read_text()) if path.exists() else {}
-    companies = companies or {}
+    return yaml.safe_load(path.read_text()) if path.exists() else {}
+
+
+def classify_company(company: str, description: str = "") -> str:
+    companies = _companies() or {}
     direct = companies.get(company)
     if direct:
         return direct

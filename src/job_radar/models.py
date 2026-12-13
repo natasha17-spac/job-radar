@@ -12,6 +12,7 @@ class RawOffer:
     seniority: str = "unknown"
     work_mode: str = "unknown"
     language_of_ad: str = "unknown"
+    city: str = ""
     locations: list[dict] = field(default_factory=list)
     salaries: list[dict] = field(default_factory=list)
     skills: list[dict] = field(default_factory=list)

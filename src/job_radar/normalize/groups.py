@@ -1,12 +1,17 @@
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
 
 
+@lru_cache(maxsize=1)
+def _rules() -> dict:
+    path = Path(__file__).resolve().parents[3] / "config" / "groups.yaml"
+    return yaml.safe_load(path.read_text()) if path.exists() else {}
+
+
 def offer_groups(title: str, skills: list[str], description: str = "") -> list[str]:
-    root = Path(__file__).resolve().parents[3]
-    path = root / "config" / "groups.yaml"
-    rules = yaml.safe_load(path.read_text()) if path.exists() else {}
+    rules = _rules()
     title_lower = title.lower()
     skill_set = {skill.lower() for skill in skills}
     matches = []
@@ -17,8 +22,9 @@ def offer_groups(title: str, skills: list[str], description: str = "") -> list[s
             continue
         words = [word.lower() for word in rule.get("title_words", [])]
         required_skills = {skill.lower() for skill in rule.get("skills", [])}
-        if any(word in title_lower for word in words if word):
-            matches.append(group)
-        elif skill_set & required_skills:
+        if (
+            any(word in title_lower for word in words if word)
+            or skill_set & required_skills
+        ):
             matches.append(group)
     return matches

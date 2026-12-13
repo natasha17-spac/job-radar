@@ -4,15 +4,16 @@ def salary_to_monthly(
     currency: str,
     currency_rate: float,
 ) -> tuple[float, float]:
-    period = period.lower()
-    if currency.upper() == "PLN":
-        pln = amount
-    else:
-        pln = amount * currency_rate
-    if period == "hour":
+    pln = amount if currency.upper() == "PLN" else amount * currency_rate
+    unit = period.lower()
+    if unit in {"hour", "hourly"}:
         return pln * 168, pln
-    if period == "day":
-        return pln * 21, pln
-    if period == "year":
-        return pln / 12, pln / 12
-    return pln, pln
+    if unit in {"day", "daily"}:
+        return pln * 21, pln / 8
+    if unit in {"year", "yearly", "annual"}:
+        monthly = pln / 12
+        return monthly, monthly / 168
+    if unit in {"week", "weekly"}:
+        monthly = pln * 52 / 12
+        return monthly, pln / 40
+    return pln, pln / 168
