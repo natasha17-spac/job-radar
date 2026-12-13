@@ -772,10 +772,14 @@ def _collect_quick(engine, source, collected, started) -> None:
         metric_count = record_intraday_metrics(
             connection, timestamp, new_ids, closed_ids
         )
+        from job_radar.metrics import recompute_daily_metrics
+
+        daily_count = recompute_daily_metrics(connection, today)
     typer.echo(
         f"Quick collection at {timestamp.isoformat()}: {len(collected)} offers "
         f"({len(new_ids)} new, {len(closed_ids)} closed, "
-        f"{len(reopened_ids)} reopened); wrote {metric_count} intraday metrics."
+        f"{len(reopened_ids)} reopened); wrote {metric_count} intraday metrics, "
+        f"updated {daily_count} daily metrics."
     )
 
 

@@ -574,6 +574,22 @@ def test_quick_collect_does_not_store_empty_salary_median(
     assert active_rows == [(1.0,)]
 
 
+def test_quick_collect_updates_daily_metrics(database, monkeypatch) -> None:
+    monkeypatch.setattr(JustJoinSource, "fetch", lambda self: [_offer("daily-1")])
+    result = CliRunner().invoke(app, ["collect", "--quick"])
+    assert result.exit_code == 0, result.output
+    assert "daily metrics" in result.output
+    with database.connect() as connection:
+        active = connection.execute(
+            select(daily_metrics.c.value).where(
+                daily_metrics.c.metric == "active",
+                daily_metrics.c.instrument_id == "PY",
+                daily_metrics.c.segment == "all",
+            )
+        ).all()
+    assert active == [(1.0,)]
+
+
 def _count_statements(engine):
     from sqlalchemy import event
 
@@ -611,7 +627,7 @@ def test_collection_writes_in_batches_regardless_of_offer_count(
         if statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
         and " instruments " not in f" {statement} "
     ]
-    assert len(writes) < 12, writes
+    assert len(writes) < 16, writes
     with database.connect() as connection:
         stored = connection.execute(select(func.count()).select_from(offers)).scalar()
         missed = connection.execute(

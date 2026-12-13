@@ -131,18 +131,17 @@ def recompute_daily_metrics(connection, day: date, history_days: int = 60) -> in
         .mappings()
         .all()
     )
+    open_ids = select(offers.c.id).where(
+        offers.c.source == "justjoin", offers.c.closed_at.is_(None)
+    )
     offer_rows = (
-        connection.execute(
-            select(offers).where(
-                offers.c.source == "justjoin", offers.c.closed_at.is_(None)
-            )
-        )
+        connection.execute(select(offers).where(offers.c.id.in_(open_ids)))
         .mappings()
         .all()
     )
     offer_by_id = {row["id"]: dict(row) for row in offer_rows}
     skill_rows = (
-        connection.execute(select(skills).where(skills.c.offer_id.in_(offer_by_id)))
+        connection.execute(select(skills).where(skills.c.offer_id.in_(open_ids)))
         .mappings()
         .all()
         if offer_by_id
@@ -175,7 +174,7 @@ def recompute_daily_metrics(connection, day: date, history_days: int = 60) -> in
                 matched[ticker].append(row)
 
     connection.execute(
-        delete(offer_instruments).where(offer_instruments.c.offer_id.in_(offer_by_id))
+        delete(offer_instruments).where(offer_instruments.c.offer_id.in_(open_ids))
     ) if offer_by_id else None
     for ticker, rows in matched.items():
         instrument_id = next(
@@ -189,7 +188,7 @@ def recompute_daily_metrics(connection, day: date, history_days: int = 60) -> in
 
     salaries_by_offer = defaultdict(list)
     salary_rows = (
-        connection.execute(select(salaries).where(salaries.c.offer_id.in_(offer_by_id)))
+        connection.execute(select(salaries).where(salaries.c.offer_id.in_(open_ids)))
         .mappings()
         .all()
         if offer_by_id
@@ -201,7 +200,7 @@ def recompute_daily_metrics(connection, day: date, history_days: int = 60) -> in
     language_rows = (
         connection.execute(
             select(offer_languages.c.offer_id, offer_languages.c.language).where(
-                offer_languages.c.offer_id.in_(offer_by_id)
+                offer_languages.c.offer_id.in_(open_ids)
             )
         ).all()
         if offer_by_id
