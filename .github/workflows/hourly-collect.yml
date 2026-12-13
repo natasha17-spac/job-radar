@@ -1,0 +1,45 @@
+name: Hourly job collection
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: hourly-job-collection
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      COLLECT_EVERY_HOURS: ${{ vars.COLLECT_EVERY_HOURS || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - name: Validate collection interval and database
+        id: interval
+        shell: bash
+        run: |
+          if [[ -z "$DATABASE_URL" ]]; then
+            echo "Set the DATABASE_URL repository secret to a persistent database."
+            exit 1
+          fi
+          if ! [[ "$COLLECT_EVERY_HOURS" =~ ^[0-9]+$ ]] || (( COLLECT_EVERY_HOURS < 1 )); then
+            echo "COLLECT_EVERY_HOURS must be a positive integer."
+            exit 1
+          fi
+          hour="$(date -u +%H)"
+          if (( 10#$hour % COLLECT_EVERY_HOURS == 0 )); then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping this hourly cron tick."
+          fi
+      - name: Run quick collection
+        if: steps.interval.outputs.should_run == 'true'
+        run: uv run job-radar collect --quick

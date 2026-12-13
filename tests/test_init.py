@@ -19,7 +19,7 @@ def test_init_creates_schema_and_seeds_configuration(tmp_path, monkeypatch):
         assert set(table_names) == set(metadata.tables)
         assert set(table_names) <= set(inspector.get_table_names())
         with engine.connect() as connection:
-            assert connection.scalar(sa.text("SELECT COUNT(*) FROM instruments")) == 21
+            assert connection.scalar(sa.text("SELECT COUNT(*) FROM instruments")) == 30
             assert connection.scalar(sa.text("SELECT COUNT(*) FROM companies")) == 49
             offer_columns = {
                 column["name"] for column in inspector.get_columns("offers")

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import webbrowser
 from datetime import date
 from pathlib import Path
@@ -12,6 +13,7 @@ from sqlalchemy import delete, exists, func, insert, select, update
 
 from job_radar.config import get_settings
 from job_radar.database import get_engine
+from job_radar.intraday import record_intraday_metrics, refresh_instrument_links
 from job_radar.models import RawOffer
 from job_radar.normalize.company_type import classify_company
 from job_radar.normalize.contract import normalize_contract
@@ -20,9 +22,10 @@ from job_radar.normalize.fx import rate_to_pln
 from job_radar.normalize.location import normalize_location
 from job_radar.normalize.salary import salary_to_monthly
 from job_radar.normalize.seniority import normalize_seniority
-from job_radar.normalize.skills import normalize_skill
+from job_radar.normalize.skills import classify_skill, normalize_skill
 from job_radar.schema import (
     events,
+    offer_contracts,
     offer_languages,
     offer_locations,
     runs,
@@ -163,29 +166,83 @@ def _normalized_languages(offer: RawOffer) -> list[dict]:
     language_names = {
         "en": "english",
         "eng": "english",
+        "english": "english",
         "pl": "polish",
         "pol": "polish",
+        "polish": "polish",
         "de": "german",
         "ger": "german",
+        "german": "german",
+        "cs": "czech",
+        "czech": "czech",
+        "uk": "ukrainian",
+        "ukrainian": "ukrainian",
+        "fr": "french",
+        "french": "french",
+        "es": "spanish",
+        "spanish": "spanish",
+        "pt": "portuguese",
+        "portuguese": "portuguese",
+        "it": "italian",
+        "italian": "italian",
+        "nl": "dutch",
+        "dutch": "dutch",
+        "sv": "swedish",
+        "swedish": "swedish",
+        "no": "norwegian",
+        "norwegian": "norwegian",
+        "da": "danish",
+        "danish": "danish",
+        "fi": "finnish",
+        "finnish": "finnish",
+        "ru": "russian",
+        "russian": "russian",
+        "ro": "romanian",
+        "romanian": "romanian",
+        "tr": "turkish",
+        "turkish": "turkish",
+        "bg": "bulgarian",
+        "bulgarian": "bulgarian",
+        "he": "hebrew",
+        "hebrew": "hebrew",
+        "ja": "japanese",
+        "japanese": "japanese",
+        "ko": "korean",
+        "korean": "korean",
+        "zh": "chinese",
+        "chinese": "chinese",
     }
     languages = []
-    seen = set()
+    seen = {}
     for language in offer.languages:
-        code = str(language.get("code") or "").strip().lower()
-        if not code:
+        source_code = str(language.get("code") or "").strip().casefold()
+        if not source_code:
             continue
-        name = language_names.get(code, code)
+        name = language_names.get(source_code, source_code)
+        level = str(language.get("level") or "unknown").upper()
         if name in seen:
+            current = languages[seen[name]]
+            if current["level"] == "UNKNOWN" and level != "UNKNOWN":
+                current["level"] = level
             continue
-        languages.append(
-            {
-                "language": name,
-                "level": str(language.get("level") or "unknown").upper(),
-                "required": True,
-            }
-        )
-        seen.add(name)
+        seen[name] = len(languages)
+        languages.append({"language": name, "level": level, "required": True})
     return languages
+
+
+def _skill_category(skill: dict) -> str:
+    group = str(skill.get("group") or "").strip().casefold().replace("-", "_")
+    if not group:
+        return "technical"
+    if group in {"tech_skills", "tech_tools"}:
+        return "technical"
+    if "soft" in group or "human" in group:
+        return "soft"
+    if group == "languages":
+        return "language"
+    if "dut" in group:
+        return "duty"
+    return "other"
 
 
 def _normalized_skills(offer: RawOffer) -> list[dict]:
@@ -195,6 +252,7 @@ def _normalized_skills(offer: RawOffer) -> list[dict]:
         raw_skill = str(skill["name"]).strip()
         kind = skill["kind"]
         normalized = normalize_skill(raw_skill)
+        category = _skill_category(skill)
         key = (normalized, kind)
         if raw_skill and key not in seen:
             skills.append(
@@ -202,6 +260,8 @@ def _normalized_skills(offer: RawOffer) -> list[dict]:
                     "skill": normalized,
                     "raw_skill": raw_skill,
                     "kind": kind,
+                    "category": category,
+                    "skill_type": classify_skill(normalized),
                     "level": (
                         str(skill["level"]) if skill.get("level") is not None else None
                     ),
@@ -209,6 +269,27 @@ def _normalized_skills(offer: RawOffer) -> list[dict]:
             )
             seen.add(key)
     return skills
+
+
+def _normalized_contracts(offer: RawOffer) -> list[str]:
+    contracts = {
+        normalize_contract(str(entry.get("type") or ""))
+        for entry in offer.salaries
+        if entry.get("currencySource") in (None, "original")
+    }
+    contracts.discard("unknown")
+    return sorted(contracts)
+
+
+def _replace_contracts(connection, offer_id: str, contracts: list[str]) -> None:
+    connection.execute(
+        delete(offer_contracts).where(offer_contracts.c.offer_id == offer_id)
+    )
+    if contracts:
+        connection.execute(
+            insert(offer_contracts),
+            [{"offer_id": offer_id, "contract": contract} for contract in contracts],
+        )
 
 
 def _normalize_offer(offer: RawOffer, connection, rate_date: date) -> dict:
@@ -236,6 +317,7 @@ def _normalize_offer(offer: RawOffer, connection, rate_date: date) -> dict:
         "locations": _normalized_locations(offer),
         "languages": _normalized_languages(offer),
         "salaries": salaries,
+        "contracts": _normalized_contracts(offer),
         "skills": skills,
         "dedupe_key": dedupe_key(offer.company, offer.title, salary_key),
     }
@@ -277,9 +359,11 @@ def _store_offer(connection, offer: RawOffer, today: date) -> tuple[str, bool]:
         "seniority": normalized["seniority"],
         "work_mode": normalized["work_mode"],
         "ad_language": normalized["language_of_ad"],
+        "category": offer.category,
         "description_hash": description_hash,
         "first_seen": today,
         "last_seen": today,
+        "published_at": offer.published_at,
         "closed_at": None,
         "missed_runs": 0,
         "first_missed_at": None,
@@ -312,6 +396,7 @@ def _store_offer(connection, offer: RawOffer, today: date) -> tuple[str, bool]:
                 for location in normalized["locations"]
             ],
         )
+    _replace_contracts(connection, offer_id, normalized["contracts"])
     if normalized["salaries"]:
         connection.execute(
             insert(salaries_table),
@@ -334,20 +419,24 @@ def _store_offer(connection, offer: RawOffer, today: date) -> tuple[str, bool]:
 
 
 @app.command()
-def collect(force: bool = typer.Option(False, "--force")) -> None:
+def collect(
+    force: bool = typer.Option(False, "--force"),
+    quick: bool = typer.Option(False, "--quick"),
+) -> None:
     """Collect offers from configured sources."""
     from job_radar.initialize import initialize
 
     initialize()
     engine = get_engine()
     today = date.today()
-    if not force:
+    if not force and not quick:
         with engine.connect() as connection:
             prior = connection.execute(
                 select(runs.c.id)
                 .where(
                     runs.c.source == JustJoinSource.name,
                     runs.c.status.in_(("ok", "suspicious")),
+                    runs.c.trigger != "quick",
                     runs.c.started_at
                     >= datetime.datetime.combine(today, datetime.time.min),
                 )
@@ -376,6 +465,10 @@ def collect(force: bool = typer.Option(False, "--force")) -> None:
             )
         typer.echo(f"Collection failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+
+    if quick:
+        _collect_quick(engine, source, offers, started)
+        return
 
     with engine.begin() as connection:
         previous_run = connection.execute(
@@ -456,10 +549,196 @@ def collect(force: bool = typer.Option(False, "--force")) -> None:
             closed_count = sum(row["missed_runs"] == 1 for row in missing_rows)
         else:
             closed_count = 0
+        from job_radar.metrics import recompute_daily_metrics
+
+        metric_count = recompute_daily_metrics(connection, today)
     typer.echo(
         f"Collected {len(offers)} offers from JustJoin "
-        f"({closed_count} closed, {reopened_count} reopened)."
+        f"({closed_count} closed, {reopened_count} reopened); "
+        f"updated {metric_count} daily metrics."
     )
+
+
+def _reclassify_stored_skills(connection) -> int:
+    rows = connection.execute(select(skills_table)).mappings().all()
+    rebuilt = {}
+    for row in rows:
+        normalized = normalize_skill(row["raw_skill"] or row["skill"])
+        key = (row["offer_id"], normalized, row["kind"])
+        rebuilt.setdefault(
+            key,
+            {
+                "offer_id": row["offer_id"],
+                "skill": normalized,
+                "kind": row["kind"],
+                "raw_skill": row["raw_skill"],
+                "level": row["level"],
+                "category": row["category"],
+                "skill_type": classify_skill(normalized),
+            },
+        )
+    connection.execute(delete(skills_table))
+    values = list(rebuilt.values())
+    for start in range(0, len(values), 5000):
+        connection.execute(insert(skills_table), values[start : start + 5000])
+    return len(values)
+
+
+@app.command()
+def recompute() -> None:
+    """Reclassify skills, re-link open offers and rebuild today's daily metrics."""
+    from job_radar.initialize import initialize
+    from job_radar.metrics import recompute_daily_metrics
+
+    initialize()
+    with get_engine().begin() as connection:
+        skill_count = _reclassify_stored_skills(connection)
+        metric_count = recompute_daily_metrics(connection, date.today())
+    typer.echo(
+        f"Reclassified {skill_count} skills; recomputed {metric_count} daily metrics."
+    )
+
+
+def _collect_quick(engine, source, collected, started) -> None:
+    timestamp = datetime.datetime.now(datetime.timezone.utc)
+    today = date.today()
+    with engine.begin() as connection:
+        previous_run = connection.execute(
+            select(runs.c.offers_count)
+            .where(runs.c.source == source.name, runs.c.status == "ok")
+            .order_by(runs.c.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        suspicious = bool(
+            previous_run is not None and len(collected) <= previous_run * 0.6
+        )
+        connection.execute(
+            insert(runs).values(
+                source=source.name,
+                started_at=started,
+                finished_at=timestamp,
+                trigger="quick",
+                offers_count=len(collected),
+                status="suspicious" if suspicious else "ok",
+                error=(
+                    f"Offer count dropped from {previous_run} to {len(collected)}"
+                    if suspicious
+                    else None
+                ),
+            )
+        )
+        if suspicious:
+            typer.echo(
+                f"Suspicious quick collection: {len(collected)} offers "
+                f"(previous successful run: {previous_run}); no records updated."
+            )
+            return
+
+        collected_ids = {f"{offer.source}:{offer.external_id}" for offer in collected}
+        existing_rows = (
+            connection.execute(
+                select(
+                    offers_table.c.id,
+                    offers_table.c.closed_at,
+                    offers_table.c.missed_runs,
+                ).where(offers_table.c.id.in_(collected_ids))
+            )
+            .mappings()
+            .all()
+            if collected_ids
+            else []
+        )
+        existing_by_id = {row["id"]: row for row in existing_rows}
+        new_ids: set[str] = set()
+        reopened_ids: set[str] = set()
+        for offer in collected:
+            offer_id = f"{offer.source}:{offer.external_id}"
+            existing = existing_by_id.get(offer_id)
+            if existing is None:
+                _store_offer(connection, offer, today)
+                new_ids.add(offer_id)
+                continue
+            if existing["closed_at"] is not None or existing["missed_runs"] > 0:
+                reopened_ids.add(offer_id)
+                connection.execute(
+                    insert(events).values(
+                        date=today,
+                        instrument_id=None,
+                        kind="offer_reopened",
+                        text=f"Reopened {offer_id}",
+                        payload_json=json.dumps({"offer_id": offer_id}),
+                    )
+                )
+            connection.execute(
+                update(offers_table)
+                .where(offers_table.c.id == offer_id)
+                .values(
+                    last_seen=today,
+                    closed_at=None,
+                    missed_runs=0,
+                    first_missed_at=None,
+                    category=offer.category,
+                )
+            )
+            _replace_contracts(connection, offer_id, _normalized_contracts(offer))
+
+        missing_rows = (
+            connection.execute(
+                select(
+                    offers_table.c.id,
+                    offers_table.c.missed_runs,
+                    offers_table.c.first_missed_at,
+                ).where(
+                    offers_table.c.source == source.name,
+                    offers_table.c.closed_at.is_(None),
+                    offers_table.c.id.not_in(collected_ids),
+                )
+            )
+            .mappings()
+            .all()
+        )
+        closed_ids: set[str] = set()
+        for row in missing_rows:
+            missed_runs = row["missed_runs"] + 1
+            closed_at = (row["first_missed_at"] or today) if missed_runs >= 3 else None
+            connection.execute(
+                update(offers_table)
+                .where(offers_table.c.id == row["id"])
+                .values(
+                    missed_runs=missed_runs,
+                    first_missed_at=row["first_missed_at"] or today,
+                    closed_at=closed_at,
+                )
+            )
+            if closed_at is not None:
+                closed_ids.add(row["id"])
+
+        refresh_instrument_links(connection, collected_ids)
+        metric_count = record_intraday_metrics(
+            connection, timestamp, new_ids, closed_ids
+        )
+    typer.echo(
+        f"Quick collection at {timestamp.isoformat()}: {len(collected)} offers "
+        f"({len(new_ids)} new, {len(closed_ids)} closed, "
+        f"{len(reopened_ids)} reopened); wrote {metric_count} intraday metrics."
+    )
+
+
+@app.command()
+def watch(every: int = typer.Option(60, "--every", min=1)) -> None:
+    """Run quick collection repeatedly, waiting between completed cycles."""
+    typer.echo(
+        f"Watching JustJoin with a {every}-second interval. Press Ctrl+C to stop."
+    )
+    while True:
+        try:
+            collect(force=True, quick=True)
+        except typer.Exit as exc:
+            typer.echo(
+                f"Quick collection failed (exit {exc.exit_code}); retrying after interval.",
+                err=True,
+            )
+        time.sleep(every)
 
 
 @app.command()

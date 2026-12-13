@@ -1,0 +1,123 @@
+language:
+  label: Язык программирования
+  names: [Python, Java, JavaScript, TypeScript, C#, C++, C, Go, Rust, Kotlin, Swift, PHP, Ruby, Scala, Groovy, ABAP,
+    Apex, Bash, Powershell, Shell, R, Perl, Dart, Objective-C, Elixir, Erlang, Haskell, Clojure, Lua, MATLAB, VBA,
+    COBOL, Fortran, Assembler, Assembly, Solidity, F#, Visual Basic, Julia, Delphi, Scripting, C/C++, Shell Scripting]
+  patterns: []
+spoken_language:
+  label: Разговорный язык
+  names: [English, German, Polish, French, Spanish, Italian, Dutch, Czech, Slovak, Ukrainian, Russian, Swedish,
+    Norwegian, Danish, Finnish, Portuguese, Japanese, Chinese, Hungarian, Romanian, Turkish, Hebrew, Korean, Angielski,
+    Niemiecki, Polski, Francuski, Hiszpański, Włoski]
+  patterns: [english, angielski, niemiecki, język]
+enterprise:
+  label: ERP / CRM / корпоративные платформы
+  names: [ERP, CRM, ServiceNow, Salesforce, Sales Cloud, Service Cloud, Dataverse, UiPath, RPA, CDS Views, IDOC,
+    odata, Calculation Views, Calypso, SAPUI5, Fiori, Order-to-Cash, EDI, WMS, PEGA, MuleSoft, Agentforce, SOQL,
+    Lightning Web Components, LIMS]
+  patterns: [sap, s/4hana, salesforce, dynamics, power platform, power apps, power automate, copilot studio, servicenow,
+    oracle ebs, workday, guidewire]
+ai:
+  label: AI / ML
+  names: [AI, MLOps, LLMOps, NLP, RAG, PyTorch, TensorFlow, Langchain, Langgraph, Claude, Claude Code, Github Copilot,
+    AI Agents, Agentic AI, Prompt Engineering, vector databases, AI Tools, AI Governance, Hugging Face, scikit-learn,
+    Keras, JAX, OpenAI, Data Science, MCP, Model Context Protocol, Multi-agent systems, CUDA, AgentCore, MLflow,
+    Intelligent Automation]
+  patterns: [ai, llm, llms, genai, generative ai, machine learning, deep learning, ml, computer vision, artificial
+      intelligence, langchain, openai, copilot, agentic, neural]
+security:
+  label: Безопасность
+  names: [IAM, SIEM, SAST, DAST, OWASP, DORA, RBAC, SAML, OAuth, OpenId Connect, Privileged Access Management, threat
+      modeling, ISO 27001, Vulnerability Management, DevSecOps, Pentesting, PKI, CyberArk, Firewall, Microsoft Sentinel,
+    SOAR, SCIM, JWT, Cryptography, PAM, NIS2, SailPoint, SCA, OWASP TOP 10, cyberbezpieczeństwo, Identity Management,
+    Access Management, Secrets Management]
+  patterns: [security, cybersecurity, cyber security, identity and access, penetration, soc, vulnerability, iam,
+    oauth]
+testing:
+  label: Тестирование
+  names: [QA, ISTQB, Selenium, Cypress, Playwright, Postman, SoapUI, JUnit, pytest, Xray, Appium, Test Cases, Unit
+      Testing, Manual Testing, Test Automation, Functional Testing, regression testing, Test planning, Jest, TestNG,
+    Cucumber, JMeter, k6, UAT, TestRail, Robot Framework, Selenium WebDriver, TDD]
+  patterns: [testing, test, testy, testów, qa, quality assurance]
+data:
+  label: Данные и BI
+  names: [ETL, ETL/ELT, Databricks, Snowflake, Power BI, Tableau, DAX, DBT, Airflow, Spark, PySpark, BigQuery, Delta
+      Lake, Microsoft Fabric, Pandas, NumPy, Big Data, Data, Analytics, Looker, Qlik, Hadoop, Hive, Kafka Streams,
+    Flink, Azure Data Factory, Azure Databricks, SSIS, DWH, ELT, Unity Catalog, SAS]
+  patterns: [data, bi, business intelligence, etl, analytics, warehouse, lakehouse, spark, airflow, power bi, metadata,
+    master data]
+database:
+  label: Базы данных и SQL
+  names: [SQL, T-SQL, PL/SQL, NoSQL, PostgreSQL, MySQL, Oracle, MS SQL, MongoDB, Redis, Elasticsearch, DB2, Cassandra,
+    DynamoDB, MariaDB, SQLite, Neo4j, Relational Databases, Databases, Mainframe, Relacyjne Bazy Danych, SQLScript]
+  patterns: [sql, database, databases, postgres, oracle, mongodb, redis, elasticsearch, db2]
+devops:
+  label: DevOps и инфраструктура
+  names: [CI/CD, Kubernetes, Docker, Terraform, Ansible, Jenkins, Helm, GitOPS, IaC, Azure DevOps, OpenShift, Prometheus,
+    Grafana, Datadog, Splunk, Zabbix, Kibana, OpenTelemetry, Observability, DevOps, Platform Engineering, ArgoCD,
+    Puppet, Chef, Nginx, Deployment, monitoring, release management, Site Reliability Engineering, SRE, Disaster
+      Recovery, SonarQube, Bicep, Terragrunt, CloudFormation, automation, Configuration management, Release Management,
+    Patch Management, Log Management]
+  patterns: [devops, kubernetes, docker, terraform, ansible, jenkins, ci/cd, pipeline, infrastructure, monitoring,
+    observability, containers]
+cloud:
+  label: Облака
+  names: [AWS, Azure, GCP, Cloud, Cloud Computing, Cloud Platforms, Cloudflare, SaaS, aws lambda]
+  patterns: [aws, azure, gcp, google cloud, cloud, amazon, lambda, s3, ec2]
+frontend:
+  label: Фронтенд
+  names: [React, Angular, Vue.js, Next.js, RxJS, Redux, HTML, CSS, HTML5, CSS3, Sass, Tailwind, Webpack, jQuery,
+    WCAG, Svelte, Figma, UX/UI, UX Design, Storybook, frontend]
+  patterns: [react, angular, vue, html, css, frontend, front-end, ux, ui]
+mobile:
+  label: Мобильная разработка
+  names: [Android, iOS, Android SDK, Flutter, React Native, SwiftUI, UIKit, Jetpack Compose, Kotlin Multiplatform,
+    MVVM, Combine, CocoaPods, Fastlane, Xcode]
+  patterns: [android, ios, mobile, swiftui]
+backend:
+  label: Бэкенд-фреймворки и платформы
+  names: [Spring, Spring Boot, Hibernate, Django, FastAPI, Flask, .NET, .NET Core, ASP.NET, ASP.NET Core, Node.js,
+    Express, NestJS, Laravel, Symfony, JVM, Maven, Gradle, Quarkus, Microsoft Platform, Backend, Entity Framework,
+    Ruby on Rails, asyncio, JPA, Celery, OOP, object-oriented programming]
+  patterns: [spring, .net, asp.net, node.js, django, laravel, backend]
+architecture:
+  label: Архитектура и интеграции
+  names: [REST API, REST, API, Microservices, SOAP, GraphQL, gRPC, OpenAPI, Swagger, SOA, XML, JSON, Kafka, RabbitMQ,
+    Event-Driven Architecture, DDD, Distributed systems, System Integration, API integration, API Design, Solution
+      architecture, Software Architecture, Enterprise architecture, Systems Architecture, System Design, TOGAF,
+    Enterprise Architect, Architecture, integration, Clean Architecture, Design Patterns, Algorithms, Web Services,
+    ESB, Solution Design, ArchiMate]
+  patterns: [api, architecture, microservices, integration, kafka, rabbitmq, mq, event-driven, architektura, mikroserwisy]
+networks:
+  label: Сети и системы
+  names: [Linux, Windows, Unix, Windows Server, TCP/IP, DNS, VPN, LAN, WAN, Cisco, Network, Networking, routing,
+    Active Directory, LDAP, VMware, Microsoft 365, Microsoft Intune, Entra ID, IT Support, Helpdesk, Troubleshooting,
+    electronics, Electrical Engineering, Embedded, RTOS, HTTP, Ethernet, DHCP, BGP, switching, LAN/WAN, IP (Internet
+      Protocol), 5G, MacOS, IoT, Technical Support, application support]
+  patterns: [linux, windows, network, networking, active directory, vmware, server, helpdesk, embedded, firmware,
+    hardware, intune]
+tools:
+  label: Инструменты разработки
+  names: [Git, GitHub, GitLab, Jira, Confluence, SharePoint, MS Office, MS Project, Visual Studio, IntelliJ, Bitbucket,
+    Notion, Miro, Excel, Software Development, Software Engineering, Performance optimization, Atlassian, Google
+      Workspace, Gerrit, Debugging, n8n, Performance Tuning]
+  patterns: [git, jira, confluence, office]
+practice:
+  label: Методологии и процессы
+  names: [Agile, Scrum, Kanban, SAFe, SDLC, UML, BPMN, ITIL, ITSM, User Stories, Use Cases, Requirements analysis,
+    Documentation, Incident management, Service Management, Process Mapping, System Analysis, analiza systemowa,
+    Lean, Six Sigma, Waterfall, CMDB, Analiza wymagań, functional design, Technical Specifications (Engineering),
+    Prototyping, BPM, Transition, Validation (Pharma), GXP, ISO Standards]
+  patterns: [agile, scrum, kanban, itil, itsm, bpmn, uml, requirements, documentation, process]
+management:
+  label: Управление и бизнес
+  names: [Project Management, Stakeholder Management, Business Analysis, Risk Management, Product Management, Change
+      Management, Leadership, Team Leadership, Team Management, People Management, Coordination, Presales, Procurement,
+    Delivery Management, PRINCE2, Program Management, Portfolio Management, Project Execution, strategy, training,
+    Coaching, Facilitation, Communication, Analytical Thinking, Financial Services, Governance, Regulations, E-commerce,
+    Asset management, transformation, Operations, maintenance, Management, Qualification (Pharma), Organizational
+      (Engineering), English, PM, PMO, Zarządzanie Projektami, Product Ownership, Consulting, Advisory, Customer
+      Support, recruitment, Problem Solving, banking, Insurance, Core Banking, Distribution, Copywriting (content),
+    wykształcenie wyższe, AML, KYC, GDPR, risk assessment, Commissioning]
+  patterns: [management, manager, leadership, stakeholder, business, presales, sales, negotiation, communication,
+    coaching, mentoring, budget, finance, financial, regulatory, compliance, strategy]

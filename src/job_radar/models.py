@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import date
 
 
 @dataclass
@@ -12,6 +13,8 @@ class RawOffer:
     seniority: str = "unknown"
     work_mode: str = "unknown"
     language_of_ad: str = "unknown"
+    category: str = "unknown"
+    published_at: date | None = None
     city: str = ""
     locations: list[dict] = field(default_factory=list)
     languages: list[dict] = field(default_factory=list)

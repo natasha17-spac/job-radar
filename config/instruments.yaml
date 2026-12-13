@@ -1,126 +1,210 @@
-- ticker: PY
-  name: Python
-  section: Языки
-  rules:
-    skills_any: [Python]
-    match: any
-- ticker: GO
-  name: Go
-  section: Языки
-  rules:
-    skills_any: [Go]
-    match: any
-- ticker: RUST
-  name: Rust
-  section: Языки
-  rules:
-    skills_any: [Rust]
-    match: any
-- ticker: JAVA
-  name: Java
-  section: Языки
-  rules:
-    skills_any: [Java]
-    match: any
-- ticker: TS
-  name: JavaScript / TypeScript
-  section: Языки
-  rules:
-    skills_any: [JavaScript, TypeScript]
-    match: any
-- ticker: PHP
-  name: PHP
-  section: Языки
-  rules:
-    skills_any: [PHP]
-    match: any
-- ticker: NET
-  name: .NET / C#
-  section: Языки
-  rules:
-    skills_any: [.NET, C#]
-    match: any
-- ticker: KOTLIN
-  name: Kotlin
-  section: Языки
-  rules:
-    skills_any: [Kotlin]
-    match: any
-- ticker: SWIFT
-  name: Swift
-  section: Языки
-  rules:
-    skills_any: [Swift]
-    match: any
-- ticker: CPP
-  name: C++
-  section: Языки
-  rules:
-    skills_any: [C++]
-    match: any
+- ticker: ALL
+  name: Весь рынок
+  section: Индексы
+  rules: {match: any}
 - ticker: FRONT
-  name: Frontend
-  section: Направления
+  name: Frontend-разработчик
+  section: Специальности
   rules:
-    title_any: [frontend, front-end, front end]
+    title_any: [frontend, front-end, front end, react developer, react engineer, react.js developer, angular,
+      vue, vue.js, next.js, ui developer, ui engineer, web developer]
+    title_none: [fullstack, full-stack, full stack]
     match: any
 - ticker: BACK
-  name: Backend
-  section: Направления
+  name: Backend-разработчик
+  section: Специальности
   rules:
-    title_any: [backend, back-end, back end]
+    title_any: [backend, back-end, back end, java developer, java engineer, python developer, python engineer,
+      php developer, .net developer, c# developer, node.js developer, nodejs developer, ruby developer,
+      scala developer, golang developer, go developer, go engineer]
+    title_none: [fullstack, full-stack, full stack]
     match: any
 - ticker: FULLSTACK
-  name: Fullstack
-  section: Направления
+  name: Fullstack-разработчик
+  section: Специальности
   rules:
     title_any: [fullstack, full-stack, full stack]
     match: any
-- ticker: AI
-  name: AI / ML
-  section: Направления
+- ticker: GODEV
+  name: Go-разработчик
+  section: Специальности
   rules:
-    title_any: [AI, ML, machine learning, LLM, data science, MLOps]
+    title_any: [golang, go developer, go engineer, go software engineer, go backend]
+    categories_any: [go]
+    match: any
+- ticker: AI
+  name: AI / ML-инженер
+  section: Специальности
+  rules:
+    title_any: [ai, ml, machine learning, llm, genai, generative ai, mlops, deep learning, nlp, computer
+        vision, data scientist, artificial intelligence]
+    categories_any: [ai]
     match: any
 - ticker: DATA
-  name: Data
-  section: Направления
+  name: Data-инженер / аналитик данных
+  section: Специальности
   rules:
-    title_any: [data engineer, data analyst, data scientist]
+    title_any: [data engineer, data analyst, data architect, analytics engineer, bi developer, bi analyst,
+      bi engineer, big data, etl, dba, database administrator, data warehouse]
+    categories_any: [data]
     match: any
 - ticker: DEVOPS
   name: DevOps / SRE
-  section: Направления
+  section: Специальности
   rules:
-    title_any: [DevOps, SRE, platform engineer]
+    title_any: [devops, sre, site reliability, platform engineer, cloud engineer, devsecops]
+    categories_any: [devops]
     match: any
 - ticker: QA
-  name: Quality Assurance
-  section: Направления
+  name: Тестировщик (QA)
+  section: Специальности
   rules:
-    title_any: [QA, quality assurance, test engineer]
+    title_any: [qa, tester, test engineer, test automation, automation tester, quality assurance, sdet]
+    categories_any: [testing]
     match: any
 - ticker: MOBILE
-  name: Mobile
-  section: Направления
+  name: Мобильный разработчик
+  section: Специальности
   rules:
-    title_any: [mobile, Android, iOS]
+    title_any: [mobile, android, ios, flutter, react native]
+    categories_any: [mobile]
     match: any
 - ticker: SECURITY
-  name: Security
-  section: Направления
+  name: Специалист по безопасности
+  section: Специальности
   rules:
-    title_any: [security, cybersecurity, application security]
+    title_any: [security, cybersecurity, cyber security, pentester, penetration tester, soc analyst, devsecops]
+    categories_any: [security]
     match: any
-- ticker: REACT+
-  name: React+
-  section: Мои корзины
+- ticker: EMBEDDED
+  name: Embedded-разработчик
+  section: Специальности
+  rules:
+    title_any: [embedded, firmware]
+    match: any
+- ticker: ANALYST
+  name: Бизнес / системный аналитик
+  section: Специальности
+  rules:
+    title_any: [business analyst, system analyst, systems analyst, analityk biznesowy, analityk systemowy]
+    categories_any: [analytics]
+    match: any
+- ticker: PM
+  name: Менеджер проектов / продукта
+  section: Специальности
+  rules:
+    title_any: [project manager, product manager, product owner, scrum master, delivery manager]
+    categories_any: [pm]
+    match: any
+- ticker: ARCH
+  name: Архитектор
+  section: Специальности
+  rules:
+    title_any: [architect, architekt]
+    categories_any: [architecture]
+    match: any
+- ticker: ERP
+  name: ERP / SAP / CRM
+  section: Специальности
+  rules:
+    title_any: [sap, erp, salesforce, dynamics 365]
+    categories_any: [erp, crm]
+    match: any
+- ticker: ADMIN
+  name: Администратор / поддержка
+  section: Специальности
+  rules:
+    title_any: [administrator, sysadmin, helpdesk, service desk, support engineer, it support]
+    categories_any: [admin, support]
+    match: any
+- ticker: UX
+  name: UX / UI-дизайнер
+  section: Специальности
+  rules:
+    title_any: [ux, ui designer, product designer]
+    categories_any: [ux]
+    match: any
+- ticker: GAMEDEV
+  name: Разработчик игр
+  section: Специальности
+  rules:
+    title_any: [game developer, gameplay, unity developer, unreal]
+    categories_any: [game]
+    match: any
+- ticker: PY
+  name: Python
+  section: Технологии
+  rules:
+    skills_any: [Python]
+    skills_kind: required
+    match: any
+- ticker: GO
+  name: Go
+  section: Технологии
+  rules:
+    skills_any: [Go]
+    skills_kind: required
+    match: any
+- ticker: RUST
+  name: Rust
+  section: Технологии
+  rules:
+    skills_any: [Rust]
+    skills_kind: required
+    match: any
+- ticker: JAVA
+  name: Java
+  section: Технологии
+  rules:
+    skills_any: [Java]
+    skills_kind: required
+    match: any
+- ticker: TS
+  name: JavaScript / TypeScript
+  section: Технологии
+  rules:
+    skills_any: [JavaScript, TypeScript]
+    skills_kind: required
+    match: any
+- ticker: REACT
+  name: React
+  section: Технологии
   rules:
     skills_any: [React]
-    include: [FULLSTACK]
+    skills_kind: required
     match: any
-- ticker: ALL
-  name: Весь рынок
-  section: Мои корзины
+- ticker: PHP
+  name: PHP
+  section: Технологии
   rules:
+    skills_any: [PHP]
+    skills_kind: required
+    match: any
+- ticker: NET
+  name: .NET / C#
+  section: Технологии
+  rules:
+    skills_any: [.NET, C#]
+    skills_kind: required
+    match: any
+- ticker: KOTLIN
+  name: Kotlin
+  section: Технологии
+  rules:
+    skills_any: [Kotlin]
+    skills_kind: required
+    match: any
+- ticker: SWIFT
+  name: Swift
+  section: Технологии
+  rules:
+    skills_any: [Swift]
+    skills_kind: required
+    match: any
+- ticker: CPP
+  name: C++
+  section: Технологии
+  rules:
+    skills_any: [C++]
+    skills_kind: required
     match: any

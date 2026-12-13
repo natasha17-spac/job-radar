@@ -2,7 +2,7 @@ import json
 
 import yaml
 from alembic.config import Config
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 
 from alembic import command
 from job_radar.config import ROOT
@@ -52,6 +52,24 @@ def initialize() -> list[str]:
             ).first()
             if existing is None:
                 connection.execute(insert(instruments).values(**values))
+            else:
+                connection.execute(
+                    update(instruments)
+                    .where(instruments.c.id == ticker)
+                    .values(
+                        **{
+                            key: value
+                            for key, value in values.items()
+                            if key not in {"id", "color"}
+                        }
+                    )
+                )
+        configured = [item["ticker"] for item in instrument_data]
+        connection.execute(
+            update(instruments)
+            .where(instruments.c.id.not_in(configured))
+            .values(visible=False)
+        )
 
         for name, company_type in company_data.items():
             existing = connection.execute(

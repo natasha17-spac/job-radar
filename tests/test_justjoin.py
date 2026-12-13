@@ -17,15 +17,31 @@ def test_justjoin_fixture_contains_real_api_offers() -> None:
     assert offer.title == raw_offer["title"]
     assert offer.company == raw_offer["companyName"]
     assert offer.url == f"https://justjoin.it/job-offer/{raw_offer['slug']}"
+    assert offer.published_at is not None
     assert offer.seniority == "senior"
     assert normalize_seniority(offer.seniority, offer.title) == "senior"
     assert normalize_contract(offer.salaries[0]["type"]) == "b2b"
     assert offer.skills[0]["level"] == raw_offer["requiredSkills"][0]["level"]
+    assert offer.skills[0]["group"] == raw_offer["requiredSkills"][0]["group"]
 
     language_offer = JustJoinSource(sleeper=lambda _: None)._parse_offer(
         payload["data"][1]
     )
     assert language_offer.languages == [{"code": "en", "level": "C1"}]
+    grouped_language_offer = JustJoinSource(sleeper=lambda _: None)._parse_offer(
+        next(
+            item
+            for item in payload["data"]
+            if any(
+                skill.get("group") == "languages"
+                for skill in item.get("requiredSkills", [])
+            )
+        )
+    )
+    assert {"code": "German", "level": 1} in grouped_language_offer.languages
+    assert all(
+        skill.get("group") != "languages" for skill in grouped_language_offer.skills
+    )
 
 
 def test_justjoin_fetches_all_pages_from_json_api() -> None:

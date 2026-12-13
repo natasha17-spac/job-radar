@@ -1,5 +1,6 @@
 import time
 from collections.abc import Callable
+from datetime import datetime
 
 import httpx
 
@@ -130,23 +131,6 @@ class JustJoinSource(Source):
         employment_types = item.get("employmentTypes")
         if not isinstance(employment_types, list):
             employment_types = []
-        skills = []
-        for field, kind in (
-            ("requiredSkills", "required"),
-            ("niceToHaveSkills", "nice"),
-        ):
-            raw_skills = item.get(field)
-            if isinstance(raw_skills, list):
-                skills.extend(
-                    {
-                        "name": skill["name"],
-                        "kind": kind,
-                        "level": skill.get("level"),
-                    }
-                    for skill in raw_skills
-                    if isinstance(skill, dict) and isinstance(skill.get("name"), str)
-                )
-
         languages = item.get("languages")
         normalized_languages = (
             [
@@ -157,6 +141,49 @@ class JustJoinSource(Source):
             if isinstance(languages, list)
             else []
         )
+        skills = []
+        for field, kind in (
+            ("requiredSkills", "required"),
+            ("niceToHaveSkills", "nice"),
+        ):
+            raw_skills = item.get(field)
+            if isinstance(raw_skills, list):
+                for skill in raw_skills:
+                    if not isinstance(skill, dict) or not isinstance(
+                        skill.get("name"), str
+                    ):
+                        continue
+                    if str(skill.get("group") or "").casefold() == "languages":
+                        normalized_languages.append(
+                            {
+                                "code": skill["name"],
+                                "level": skill.get("level") or "unknown",
+                            }
+                        )
+                    else:
+                        skills.append(
+                            {
+                                "name": skill["name"],
+                                "kind": kind,
+                                "level": skill.get("level"),
+                                "group": skill.get("group"),
+                            }
+                        )
+        published_raw = item.get("publishedAt")
+        try:
+            published_at = (
+                datetime.fromisoformat(str(published_raw).replace("Z", "+00:00")).date()
+                if published_raw
+                else None
+            )
+        except ValueError as exc:
+            raise RuntimeError(
+                f"JustJoin offer {slug} has invalid publishedAt: {published_raw!r}"
+            ) from exc
+        category = item.get("category")
+        category_key = (
+            category.get("key") if isinstance(category, dict) else None
+        )
         return RawOffer(
             external_id=slug,
             source=self.name,
@@ -166,6 +193,8 @@ class JustJoinSource(Source):
             seniority=str(item.get("experienceLevel") or "unknown"),
             work_mode=str(item.get("workplaceType") or "unknown"),
             language_of_ad="unknown",
+            category=str(category_key) if category_key else "unknown",
+            published_at=published_at,
             city=str(city or ""),
             locations=locations or ([{"city": city}] if city else []),
             languages=normalized_languages,

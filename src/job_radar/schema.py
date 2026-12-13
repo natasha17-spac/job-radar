@@ -27,7 +27,9 @@ offers = Table(
     Column("seniority", String, nullable=False, server_default="unknown"),
     Column("work_mode", String, nullable=False, server_default="unknown"),
     Column("ad_language", String, nullable=False, server_default="unknown"),
+    Column("category", String, nullable=False, server_default="unknown"),
     Column("description_hash", String),
+    Column("published_at", Date),
     Column("first_seen", Date, nullable=False),
     Column("last_seen", Date, nullable=False),
     Column("closed_at", Date),
@@ -72,6 +74,15 @@ skills = Table(
     Column("kind", String, primary_key=True),
     Column("raw_skill", String, nullable=False),
     Column("level", String),
+    Column("category", String, nullable=False, server_default="technical"),
+    Column("skill_type", String, nullable=False, server_default="other"),
+)
+
+offer_contracts = Table(
+    "offer_contracts",
+    metadata,
+    Column("offer_id", ForeignKey("offers.id", ondelete="CASCADE"), primary_key=True),
+    Column("contract", String, primary_key=True),
 )
 
 offer_languages = Table(
@@ -131,6 +142,27 @@ Index(
     daily_metrics.c.instrument_id,
     daily_metrics.c.metric,
     daily_metrics.c.date,
+)
+
+intraday_metrics = Table(
+    "intraday_metrics",
+    metadata,
+    Column("ts", DateTime(timezone=True), primary_key=True),
+    Column(
+        "instrument_id",
+        ForeignKey("instruments.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("metric", String, primary_key=True),
+    Column("segment", String, primary_key=True),
+    Column("value", Float, nullable=False),
+    Column("n", Integer, nullable=False),
+)
+Index(
+    "intraday_metrics_instrument_metric_ts_idx",
+    intraday_metrics.c.instrument_id,
+    intraday_metrics.c.metric,
+    intraday_metrics.c.ts,
 )
 
 runs = Table(

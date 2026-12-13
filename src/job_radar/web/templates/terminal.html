@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>job-radar · Terminal</title>
+  <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+  <script src="/static/vendor/echarts.min.js"></script>
+</head>
+<body class="terminal">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">JR</span><strong>job-radar</strong><span class="market-state"><i></i> <span id="market-state-text">Обновление данных…</span></span><button id="refresh" class="refresh-button" aria-label="Обновить данные сейчас">↻ Обновить</button></div>
+    <div class="top-controls">
+      <label>Инструмент<select id="ticker"></select></label>
+      <label>Метрика<select id="metric">
+        <option value="active">Активные уникальные</option>
+        <option value="ads">Объявления (с дублями)</option>
+        <option value="salary_b2b_month">Медиана B2B · PLN / мес</option>
+        <option value="salary_b2b_hour">Медиана B2B · PLN / час</option>
+        <option value="salary_uop_month">Медиана UoP (трудовой договор, брутто) · PLN / мес</option>
+        <option value="salary_disclosed_share">Доля вакансий с зарплатой · %</option>
+        <option value="junior_share">Доля Junior · %</option>
+        <option value="remote_share">Доля удалённой работы · %</option>
+        <option value="agency_share">Доля через агентства · %</option>
+        <option value="new_published_approx">Новые по дате публикации · ≈</option>
+      </select></label>
+      <label>Уровень<select id="segment">
+        <option value="all">Все уровни</option>
+        <option value="junior">Junior</option>
+        <option value="mid">Mid</option>
+        <option value="senior">Senior</option>
+        <option value="lead">Lead</option>
+      </select></label>
+      <label>Период<select id="period">
+        <option value="7">7 дней</option><option value="30">30 дней</option>
+        <option value="90">3 месяца</option><option value="180">6 месяцев</option>
+        <option value="365">1 год</option>
+      </select></label>
+      <button id="theme" class="icon-button" aria-label="Переключить тему">◐</button>
+    </div>
+  </header>
+  <main class="terminal-layout">
+    <section class="market-panel">
+      <div class="chart-heading">
+        <div><div class="eyebrow">РЫНОК IT-ВАКАНСИЙ · ПОЛЬША</div><h1 id="chart-title">Загрузка рынка…</h1></div>
+        <div class="headline-value"><strong id="headline">—</strong><span id="headline-delta">—</span></div>
+      </div>
+      <div id="main-subtitle" class="chart-subtitle">—</div>
+      <div class="timeframe-row">
+        <div class="timeframe-switch" role="group" aria-label="Одна свеча =">
+          <button data-timeframe="1h">1 ч</button><button data-timeframe="4h">4 ч</button>
+          <button data-timeframe="1d" class="active">1 д</button><button data-timeframe="1w">1 нед</button>
+        </div>
+        <label class="approx-toggle salary-toggle"><input id="salary-toggle" type="checkbox"> Показать зарплаты (медиана B2B)</label>
+        <label class="approx-toggle"><input id="approx-toggle" type="checkbox"> Показать восстановленную историю (≈)</label>
+      </div>
+      <div class="ohlc">
+        <span>ОТКР<strong id="candle-open">—</strong></span>
+        <span>МАКС<strong id="candle-high">—</strong></span>
+        <span>МИН<strong id="candle-low">—</strong></span>
+        <span>ЗАКР<strong id="candle-close">—</strong></span>
+        <span>ИЗМ.<strong id="candle-change">—</strong></span>
+        <span>%<strong id="candle-change-pct">—</strong></span>
+      </div>
+      <div id="salary-badge" class="salary-badge">Медиана B2B: —</div>
+      <div id="history-note" class="history-note" hidden></div>
+      <div id="main-chart" class="main-chart"></div>
+      <div class="volume-heading">
+        <div><h2>Объём вакансий за период свечи</h2><p>Новые · зелёные · закрытые · красные · вакансий / период</p></div>
+        <span id="volume-summary">Новые — · Закрытые —</span>
+      </div>
+      <div id="volume-chart" class="volume-chart"></div>
+      <div class="chart-footer"><a href="https://www.tradingview.com/" target="_blank" rel="noopener">Charts by TradingView</a><span id="collection-time">Данные: justjoin.it · загрузка…</span></div>
+      <section id="ai-directions-section" class="ai-directions-section" hidden>
+        <div class="ai-directions-heading"><div><h2>Специальности AI · динамика вакансий</h2><p class="section-subtitle">Активные вакансии по сохранённым ежедневным и часовым срезам · направления классифицированы по названию и навыкам и могут пересекаться</p><p id="ai-directions-note" class="section-subtitle" hidden></p></div></div>
+        <div id="ai-directions-chart" class="ai-directions-chart"></div>
+      </section>
+      <div class="instrument-card">
+        <div class="card-title"><div><span class="eyebrow">ИНСТРУМЕНТ</span><h2 id="card-heading">—</h2></div><div class="card-total"><strong id="card-total">—</strong><small>активных уникальных</small></div></div>
+        <div id="quick-stats" class="quick-stats"></div>
+        <div id="market-share-note" class="market-share-note"></div>
+        <div class="card-grid">
+          <section class="salary-section">
+            <h2>Зарплаты по уровням</h2><p class="section-subtitle">Типичная зарплата (медиана): половина вакансий платит больше, половина — меньше. Метка на полосе — где уровень находится относительно самой высокой суммы в колонке. Серым — мало данных, меньше 10 вакансий.</p>
+            <div id="salary-bands"></div>
+          </section>
+          <section class="skills-section">
+            <h2>Технические навыки</h2><p class="section-subtitle">Топ-20 технических навыков в вакансиях этого инструмента, без языков программирования и разговорных языков · доля вакансий, где навык указан, и их число</p><div id="tech-skill-stats" class="tech-skill-stats"></div>
+            <div class="legend"><span><i class="legend-required"></i>Обязательный</span><span><i class="legend-nice"></i>Будет плюсом</span></div>
+            <div id="skills-list" class="skills-list"></div>
+          </section>
+          <section>
+            <h2>Управление и гибкие навыки</h2><p class="section-subtitle">Топ-20 навыков управления, бизнес-анализа и гибких навыков в вакансиях этого инструмента · доля вакансий, где навык указан, и их число</p>
+            <div class="legend"><span><i class="legend-required"></i>Обязательный</span><span><i class="legend-nice"></i>Будет плюсом</span></div>
+            <div id="soft-skills-list" class="skills-list"></div>
+          </section>
+          <section>
+            <h2>Доли</h2><p class="section-subtitle">Распределение активных вакансий по категориям · %</p>
+            <div id="shares-chart" class="share-bars"></div>
+          </section>
+        </div>
+      </div>
+      <footer class="terminal-foot">Данные: justjoin.it · <span id="footer-data">—</span></footer>
+    </section>
+    <aside class="watchlist">
+      <div class="watch-head"><strong>ИНСТРУМЕНТЫ</strong><div><button id="filter-toggle" class="text-button" aria-expanded="false" aria-controls="watch-filters">Фильтры</button></div></div>
+      <div id="watch-columns" class="watch-columns"><span>ТИКЕР / ИМЯ</span><span>ВАКАНСИЙ</span><span>ДОЛЯ РЫНКА %</span><span>МЕДИАНА B2B MID</span></div>
+      <div id="watch-filters" class="watch-filters" aria-label="Фильтры инструментов" hidden>
+        <label class="watch-filter-name">Имя / тикер<input id="filter-name" type="search" placeholder="Например, PY или Python"></label>
+        <label>Значение метрики<div class="filter-range"><input id="filter-value-min" type="number" placeholder="от" aria-label="Значение от"><input id="filter-value-max" type="number" placeholder="до" aria-label="Значение до"></div></label>
+        <label>Доля рынка %<div class="filter-range"><input id="filter-share-min" type="number" min="0" max="100" step="0.1" placeholder="от" aria-label="Доля рынка от"><input id="filter-share-max" type="number" min="0" max="100" step="0.1" placeholder="до" aria-label="Доля рынка до"></div></label>
+        <label>Медиана B2B · Mid<div class="filter-range"><input id="filter-salary-min" type="number" min="0" placeholder="от" aria-label="B2B mid от"><input id="filter-salary-max" type="number" min="0" placeholder="до" aria-label="B2B mid до"></div></label>
+        <label>Валюта<select id="salary-currency" aria-label="Валюта B2B mid"></select></label>
+      </div>
+      <div id="watchlist"></div>
+      <section class="watch-languages">
+        <h2>Языки · <span id="languages-ticker">—</span></h2>
+        <p class="section-subtitle">Доля вакансий выбранного инструмента, где указан язык · цвет — требуемый уровень</p>
+        <div id="languages-chart" class="mini-chart language-chart"></div>
+      </section>
+      <section class="watch-languages watch-companies">
+        <h2>Кто нанимает</h2>
+        <p class="section-subtitle">10 компаний с наибольшим числом вакансий по инструменту · у какой доли их вакансий указана зарплата</p>
+        <div id="companies-table"></div>
+      </section>
+      <section class="watch-languages watch-sources">
+        <h2>Источники данных</h2>
+        <ul id="data-sources" class="data-sources"></ul>
+      </section>
+    </aside>
+  </main>
+  <script src="/static/terminal.js?v={{ asset_version }}"></script>
+</body>
+</html>
