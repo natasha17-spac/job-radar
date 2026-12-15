@@ -263,7 +263,7 @@ def test_candle_api_aggregates_intraday_points_and_volume(database) -> None:
         100,
         120,
     )
-    assert candles[0]["new"] == 5
+    assert candles[0]["new"] == 3
     assert candles[0]["closed"] == 1
     assert candles[1]["closed"] == 2
 
@@ -536,7 +536,7 @@ def test_salary_candles_skip_empty_medians_and_report_change(database) -> None:
     assert [
         (candle["open"], candle["high"], candle["low"], candle["close"])
         for candle in payload["candles"]
-    ] == [(20000, 20000, 20000, 20000), (21000, 21000, 21000, 21000)]
+    ] == [(20000, 20000, 20000, 20000), (20000, 21000, 20000, 21000)]
     changes = payload["salary_changes"]
     assert changes["all"] == {
         "current": 21000.0,
@@ -641,3 +641,54 @@ def test_collection_writes_in_batches_regardless_of_offer_count(
     assert stored == size
     assert missed == 1
     assert contracts == size // 2
+
+
+def test_candle_buckets_follow_warsaw_calendar() -> None:
+    from job_radar.web.app import _bucket_start, _candle_timeline
+
+    thursday_evening = datetime.datetime(
+        2026, 12, 10, 23, 30, tzinfo=datetime.timezone.utc
+    )
+    assert _bucket_start(thursday_evening, "1d") == datetime.datetime(2026, 12, 11)
+    assert _bucket_start(thursday_evening, "1w") == datetime.datetime(2026, 12, 7)
+    assert _bucket_start(thursday_evening, "4h") == datetime.datetime(2026, 12, 11, 0)
+    timeline = _candle_timeline(
+        thursday_evening - datetime.timedelta(days=30), thursday_evening, "1w"
+    )
+    assert len(timeline) == 25
+    assert all(
+        datetime.datetime.fromtimestamp(
+            point, datetime.timezone(datetime.timedelta(hours=1))
+        ).weekday()
+        == 0
+        for point in timeline[-5:]
+    )
+
+
+def test_quick_collect_skips_when_recent_run_exists(database, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        JustJoinSource, "fetch", lambda self: calls.append(1) or [_offer("1", None)]
+    )
+    with database.begin() as connection:
+        connection.execute(
+            runs.insert().values(
+                source=JustJoinSource.name,
+                started_at=datetime.datetime.now(datetime.timezone.utc)
+                - datetime.timedelta(minutes=20),
+                finished_at=datetime.datetime.now(datetime.timezone.utc),
+                trigger="quick",
+                offers_count=1,
+                status="ok",
+            )
+        )
+    runner = CliRunner()
+
+    skipped = runner.invoke(app, ["collect", "--quick", "--skip-if-recent", "50"])
+    assert skipped.exit_code == 0, skipped.output
+    assert "skipping" in skipped.output
+    assert calls == []
+
+    collected = runner.invoke(app, ["collect", "--quick", "--skip-if-recent", "10"])
+    assert collected.exit_code == 0, collected.output
+    assert calls == [1]

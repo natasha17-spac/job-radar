@@ -514,6 +514,12 @@ def _mark_missing(connection, missing_rows, today: date, close_after: int) -> se
 def collect(
     force: bool = typer.Option(False, "--force"),
     quick: bool = typer.Option(False, "--quick"),
+    skip_if_recent: int = typer.Option(
+        0,
+        "--skip-if-recent",
+        min=0,
+        help="Skip when a successful collection started within this many minutes.",
+    ),
 ) -> None:
     """Collect offers from configured sources."""
     from job_radar.initialize import initialize
@@ -521,6 +527,25 @@ def collect(
     initialize()
     engine = get_engine()
     today = date.today()
+    if skip_if_recent:
+        threshold = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+            minutes=skip_if_recent
+        )
+        with engine.connect() as connection:
+            recent = connection.execute(
+                select(runs.c.started_at)
+                .where(
+                    runs.c.source == JustJoinSource.name,
+                    runs.c.status.in_(("ok", "suspicious")),
+                    runs.c.started_at >= threshold,
+                )
+                .limit(1)
+            ).first()
+        if recent:
+            typer.echo(
+                f"Collected successfully within the last {skip_if_recent} minutes; skipping."
+            )
+            return
     if not force and not quick:
         with engine.connect() as connection:
             prior = connection.execute(

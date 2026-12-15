@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 from threading import Lock, Thread
+from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -745,6 +746,52 @@ def ai_direction_history(period: int = Query(default=90, ge=1, le=365)):
 
 SALARY_MEDIAN_METRICS = ("salary_b2b_month", "salary_b2b_hour", "salary_uop_month")
 SALARY_SEGMENTS = ("all", "junior", "mid", "senior", "lead")
+MARKET_TIMEZONE = ZoneInfo("Europe/Warsaw")
+CANDLE_TIMEFRAMES = {"1h": 1, "4h": 4, "1d": 24, "1w": 168}
+MIN_TIMELINE_SLOTS = 24
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _bucket_start(value: datetime, timeframe: str) -> datetime:
+    local = _as_utc(value).astimezone(MARKET_TIMEZONE)
+    if timeframe == "1h":
+        start = local.replace(minute=0, second=0, microsecond=0)
+    elif timeframe == "4h":
+        start = local.replace(
+            hour=local.hour // 4 * 4, minute=0, second=0, microsecond=0
+        )
+    else:
+        start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        if timeframe == "1w":
+            start -= timedelta(days=start.weekday())
+    return start.replace(tzinfo=None)
+
+
+def _bucket_epoch(value: datetime, timeframe: str) -> int:
+    return int(
+        _bucket_start(value, timeframe).replace(tzinfo=MARKET_TIMEZONE).timestamp()
+    )
+
+
+def _next_bucket(start: datetime, timeframe: str) -> datetime:
+    return start + timedelta(hours=CANDLE_TIMEFRAMES[timeframe])
+
+
+def _candle_timeline(start: datetime, end: datetime, timeframe: str) -> list[int]:
+    slot_hours = CANDLE_TIMEFRAMES[timeframe]
+    earliest = end - timedelta(hours=slot_hours * MIN_TIMELINE_SLOTS)
+    cursor = _bucket_start(min(start, earliest), timeframe)
+    last = _bucket_start(end, timeframe)
+    timeline = []
+    while cursor <= last:
+        timeline.append(int(cursor.replace(tzinfo=MARKET_TIMEZONE).timestamp()))
+        cursor = _next_bucket(cursor, timeframe)
+    return timeline
 
 
 @app.get("/api/candles")
@@ -756,13 +803,11 @@ def candle_data(
     timeframe: str = "1d",
     period: int = Query(default=30, ge=1, le=365),
 ):
-    intervals = {"1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}
-    if timeframe not in intervals:
+    if timeframe not in CANDLE_TIMEFRAMES:
         raise HTTPException(status_code=422, detail="Invalid timeframe")
     now = datetime.now(timezone.utc)
-    interval = intervals[timeframe]
     start = now - timedelta(days=period)
-    spark_start = now.timestamp() - interval * 25
+    spark_start = now - timedelta(hours=CANDLE_TIMEFRAMES[timeframe] * 25)
     with get_engine().connect() as connection:
         selected = connection.execute(
             select(instruments.c.id, instruments.c.ticker).where(
@@ -844,8 +889,7 @@ def candle_data(
                     ),
                     intraday_metrics.c.metric == metric,
                     intraday_metrics.c.segment == segment,
-                    intraday_metrics.c.ts
-                    >= datetime.fromtimestamp(spark_start, timezone.utc),
+                    intraday_metrics.c.ts >= spark_start,
                 )
                 .order_by(intraday_metrics.c.ts)
             )
@@ -866,6 +910,9 @@ def candle_data(
             .mappings()
             .all()
         )
+        first_collection = connection.execute(
+            select(func.min(intraday_metrics.c.ts))
+        ).scalar()
         latest_by_ticker = {}
         latest_ts = (
             select(
@@ -922,14 +969,9 @@ def candle_data(
                 "n": row["n"],
             }
 
-    def timestamp_seconds(value):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.timestamp()
-
     salary_closes = {segment: {} for segment in SALARY_SEGMENTS}
     for row in salary_rows:
-        bucket = int(timestamp_seconds(row["ts"]) // interval * interval)
+        bucket = _bucket_epoch(row["ts"], timeframe)
         salary_closes[row["segment"]][bucket] = {
             "value": float(row["value"]),
             "n": int(row["n"]),
@@ -958,8 +1000,7 @@ def candle_data(
 
     candles_by_bucket = {}
     for row in selected_rows:
-        seconds = timestamp_seconds(row["ts"])
-        bucket = int(seconds // interval * interval)
+        bucket = _bucket_epoch(row["ts"], timeframe)
         candle = candles_by_bucket.get(bucket)
         value = float(row["value"])
         if candle is None:
@@ -979,8 +1020,19 @@ def candle_data(
             candle["close"] = value
             candle["n"] = int(row["n"])
 
+    previous_close = None
+    for key in sorted(candles_by_bucket):
+        candle = candles_by_bucket[key]
+        if previous_close is not None:
+            candle["open"] = previous_close
+            candle["high"] = max(candle["high"], previous_close)
+            candle["low"] = min(candle["low"], previous_close)
+        previous_close = candle["close"]
+
     for row in volume_rows:
-        bucket = int(timestamp_seconds(row["ts"]) // interval * interval)
+        if first_collection is not None and row["ts"] == first_collection:
+            continue
+        bucket = _bucket_epoch(row["ts"], timeframe)
         candle = candles_by_bucket.get(bucket)
         if candle is not None:
             candle[row["metric"]] = candle.get(row["metric"], 0) + int(row["value"])
@@ -988,7 +1040,7 @@ def candle_data(
     ids_to_ticker = {row.id: row.ticker for row in instrument_rows}
     sparks_by_ticker = {}
     for row in spark_rows:
-        bucket = int(timestamp_seconds(row["ts"]) // interval * interval)
+        bucket = _bucket_epoch(row["ts"], timeframe)
         sparks_by_ticker.setdefault(ids_to_ticker[row["instrument_id"]], {})[bucket] = (
             float(row["value"])
         )
@@ -1005,6 +1057,11 @@ def candle_data(
         "segment": segment,
         "timeframe": timeframe,
         "candles": [candles_by_bucket[key] for key in sorted(candles_by_bucket)],
+        "timeline": _candle_timeline(start, now, timeframe),
+        "first_observation": (
+            int(_as_utc(selected_rows[0]["ts"]).timestamp()) if selected_rows else None
+        ),
+        "observations": len(selected_rows),
         "sparklines": sparklines,
         "latest_by_ticker": latest_by_ticker,
         "exchange_rates": {
@@ -1016,7 +1073,7 @@ def candle_data(
             {
                 "time": int(
                     datetime.combine(
-                        row["date"], datetime.min.time(), timezone.utc
+                        row["date"], datetime.min.time(), MARKET_TIMEZONE
                     ).timestamp()
                 ),
                 "value": row["value"],

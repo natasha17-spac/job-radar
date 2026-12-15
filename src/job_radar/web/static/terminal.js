@@ -503,7 +503,68 @@ function setCandleSummary(candle, previous = null) {
   pctEl.className = delta > 0 ? "positive" : delta < 0 ? "negative" : "";
 }
 
-function makeVolume(candles) {
+const intradayTimeframes = new Set(["1h", "4h"]);
+const visibleSlots = { "1h": 72, "4h": 60 };
+
+function toChartTime(time) {
+  return time - new Date(time * 1000).getTimezoneOffset() * 60;
+}
+
+function formatChartTime(chartTime) {
+  const date = new Date(chartTime * 1000);
+  const day = date.toLocaleDateString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  if (state.timeframe === "1w") return `неделя с ${day}`;
+  if (!intradayTimeframes.has(state.timeframe)) return day;
+  const time = date.toLocaleTimeString("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+  });
+  return `${day} ${time}`;
+}
+
+function chartTimeOptions(theme) {
+  return {
+    localization: { locale: "ru-RU", timeFormatter: formatChartTime },
+    timeScale: {
+      borderColor: theme.line,
+      timeVisible: intradayTimeframes.has(state.timeframe),
+      secondsVisible: false,
+      rightOffset: 2,
+      minBarSpacing: 2,
+    },
+  };
+}
+
+function withTimeline(items, timeline, toPoint) {
+  const byTime = new Map(items.map((item) => [item.time, item]));
+  const slots = new Set([...(timeline || []), ...byTime.keys()]);
+  return [...slots]
+    .sort((a, b) => a - b)
+    .map((time) => {
+      const item = byTime.get(time);
+      return item ? toPoint(item) : { time: toChartTime(time) };
+    });
+}
+
+function showRecentSlots(chart, slotCount) {
+  const visible = visibleSlots[state.timeframe];
+  if (!visible || slotCount <= visible) {
+    chart.timeScale().fitContent();
+    return;
+  }
+  chart.timeScale().setVisibleLogicalRange({
+    from: slotCount - visible,
+    to: slotCount + 1,
+  });
+}
+
+function makeVolume(candles, timeline) {
   const host = document.querySelector("#volume-chart");
   host.replaceChildren();
   const theme = chartTheme();
@@ -523,11 +584,7 @@ function makeVolume(candles) {
       borderColor: theme.line,
       scaleMargins: { top: 0.1, bottom: 0.05 },
     },
-    timeScale: {
-      borderColor: theme.line,
-      timeVisible: true,
-      secondsVisible: false,
-    },
+    ...chartTimeOptions(theme),
     handleScale: { mouseWheel: true, pinch: true },
   });
   const newSeries = state.volumeChart.addHistogramSeries({
@@ -541,12 +598,17 @@ function makeVolume(candles) {
     priceScaleId: "",
   });
   newSeries.setData(
-    candles.map((item) => ({ time: item.time, value: item.new || 0 })),
+    withTimeline(candles, timeline, (item) => ({
+      time: toChartTime(item.time),
+      value: item.new || 0,
+    })),
   );
-  closedSeries.setData(
-    candles.map((item) => ({ time: item.time, value: -(item.closed || 0) })),
-  );
-  const byTime = new Map(candles.map((item) => [item.time, item]));
+  const closedData = withTimeline(candles, timeline, (item) => ({
+    time: toChartTime(item.time),
+    value: -(item.closed || 0),
+  }));
+  closedSeries.setData(closedData);
+  const byTime = new Map(candles.map((item) => [toChartTime(item.time), item]));
   state.volumeChart.subscribeCrosshairMove((event) => {
     const item = byTime.get(event.time);
     if (item) {
@@ -555,7 +617,7 @@ function makeVolume(candles) {
         `Новые ${fmt(item.new)} (${percent(total ? (item.new / total) * 100 : 0)}) · Закрытые ${fmt(item.closed)} (${percent(total ? (item.closed / total) * 100 : 0)})`;
     }
   });
-  state.volumeChart.timeScale().fitContent();
+  showRecentSlots(state.volumeChart, closedData.length);
   state.mainChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     if (range) state.volumeChart.timeScale().setVisibleLogicalRange(range);
   });
@@ -570,9 +632,20 @@ function makeCandles(payload) {
   const data = payload.candles;
   const banner = document.querySelector("#history-note");
   banner.hidden = data.length === 0 || data.length >= 3;
-  if (data.length) {
-    const firstPoint = new Date(data[0].time * 1000).toLocaleString("ru-RU");
-    banner.textContent = `История копится с ${firstPoint}, первая дневная свеча — завтра.`;
+  if (data.length && payload.first_observation) {
+    const firstPoint = new Date(
+      payload.first_observation * 1000,
+    ).toLocaleString("ru-RU", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const label =
+      document.querySelector(`[data-timeframe="${state.timeframe}"]`)
+        ?.textContent || state.timeframe;
+    banner.textContent = `Первый замер — ${firstPoint}, всего замеров: ${fmt(payload.observations)}. В таймфрейме «${label}» свечей пока: ${fmt(data.length)}. Для динамики выберите таймфрейм поменьше.`;
   }
   if (!data.length) {
     host.innerHTML =
@@ -601,11 +674,7 @@ function makeCandles(payload) {
       borderColor: theme.line,
       scaleMargins: { top: 0.08, bottom: 0.08 },
     },
-    timeScale: {
-      borderColor: theme.line,
-      timeVisible: true,
-      secondsVisible: false,
-    },
+    ...chartTimeOptions(theme),
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     handleScroll: { mouseWheel: true, pressedMouseMove: true },
     handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
@@ -619,15 +688,18 @@ function makeCandles(payload) {
     wickDownColor: "#F23645",
     priceLineVisible: true,
   });
-  state.candleSeries.setData(
-    data.map(({ time, open, high, low, close }) => ({
-      time,
+  const candleData = withTimeline(
+    data,
+    payload.timeline,
+    ({ time, open, high, low, close }) => ({
+      time: toChartTime(time),
       open,
       high,
       low,
       close,
-    })),
+    }),
   );
+  state.candleSeries.setData(candleData);
   document.querySelector("#headline").textContent = fmt(data.at(-1).close, 1);
   const approximate = payload.approx_history || [];
   if (state.showApprox && approximate.length) {
@@ -639,22 +711,27 @@ function makeCandles(payload) {
       priceLineVisible: false,
     });
     line.setData(
-      approximate.map((row) => ({ time: row.time, value: row.value })),
+      approximate.map((row) => ({
+        time: toChartTime(row.time),
+        value: row.value,
+      })),
     );
   }
-  state.mainChart.timeScale().fitContent();
+  showRecentSlots(state.mainChart, candleData.length);
   setCandleSummary(data.at(-1), data.at(-2));
   state.mainChart.subscribeCrosshairMove((event) => {
     const candle = event.seriesData.get(state.candleSeries);
     if (candle) {
-      const currentIndex = data.findIndex((item) => item.time === event.time);
+      const currentIndex = data.findIndex(
+        (item) => toChartTime(item.time) === event.time,
+      );
       setCandleSummary(
         candle,
         currentIndex > 0 ? data[currentIndex - 1] : null,
       );
     }
   });
-  makeVolume(data);
+  makeVolume(data, payload.timeline);
 }
 
 function rangeValue(id) {
@@ -1372,7 +1449,7 @@ async function load() {
     1,
   );
   document.querySelector("#main-subtitle").textContent =
-    `${metricLabels[chartMetric()] || chartMetric()} · ${state.segment === "all" ? "все уровни" : state.segment} · по ${fmt(selectedCurrent?.n)} ${state.showSalary ? "вакансиям с B2B-вилкой" : "наблюдениям"}`;
+    `${metricLabels[chartMetric()] || chartMetric()} · ${state.segment === "all" ? "все уровни" : state.segment} · по ${fmt(selectedCurrent?.n)} ${state.showSalary ? "вакансиям с B2B-вилкой" : "вакансиям"}`;
   renderSalaryBadge(candlePayload.salary_changes);
   document.querySelectorAll("[data-timeframe]").forEach((button) => {
     button.classList.toggle(
