@@ -893,7 +893,7 @@ function applyWatchFilters() {
       const max = Math.max(...sparkValues, 1);
       const sparkline =
         item.points.length >= 2
-          ? `<svg class="watch-sparkline" viewBox="0 0 100 20" aria-label="Последние ${item.points.length} свечей"><polyline fill="none" stroke="${item.delta >= 0 ? palette.green : "#F23645"}" stroke-width="1.8" points="${sparkValues.map((value, index) => `${(index * 100) / (sparkValues.length - 1)},${18 - ((value - min) / (max - min || 1)) * 16}`).join(" ")}"/></svg>`
+          ? `<svg class="watch-sparkline" viewBox="0 0 100 20" aria-label="Последние ${item.points.length} свечей"><polyline fill="none" stroke="${item.delta > 0 ? palette.green : item.delta < 0 ? "#F23645" : palette.gray}" stroke-width="1.8" points="${sparkValues.map((value, index) => `${(index * 100) / (sparkValues.length - 1)},${18 - ((value - min) / (max - min || 1)) * 16}`).join(" ")}"/></svg>`
           : `<i style="width:${Math.min(100, item.share || 0)}%"></i>`;
       row.innerHTML = `<span class="watch-name"><strong>${esc(item.ticker)}</strong><small>${esc(item.name)}</small>${sparkline}</span>
         <span class="watch-value">${esc(watchNumber(item.value))}</span>

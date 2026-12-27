@@ -29,13 +29,23 @@ def refresh_instrument_links(connection, offer_ids: set[str]) -> None:
         (row["id"], row["ticker"], json.loads(row["rules_json"]))
         for row in instrument_rows
     ]
+    # Only the columns instrument matching reads; select(offers)/select(skills)
+    # would ship every column of every row over the network.
     offer_rows = (
-        connection.execute(select(offers).where(offers.c.id.in_(offer_ids)))
+        connection.execute(
+            select(offers.c.id, offers.c.title, offers.c.category).where(
+                offers.c.id.in_(offer_ids)
+            )
+        )
         .mappings()
         .all()
     )
     skill_rows = (
-        connection.execute(select(skills).where(skills.c.offer_id.in_(offer_ids)))
+        connection.execute(
+            select(skills.c.offer_id, skills.c.skill, skills.c.kind).where(
+                skills.c.offer_id.in_(offer_ids)
+            )
+        )
         .mappings()
         .all()
     )
@@ -77,13 +87,22 @@ def record_intraday_metrics(
         .all()
     )
     offer_rows = (
-        connection.execute(select(offers).where(offers.c.closed_at.is_(None)))
+        connection.execute(
+            select(
+                offers.c.id, offers.c.title, offers.c.dedupe_key, offers.c.seniority
+            ).where(offers.c.closed_at.is_(None))
+        )
         .mappings()
         .all()
     )
     offers_by_id = {row["id"]: dict(row) for row in offer_rows}
+    changed_ids = new_offer_ids | closed_offer_ids
+    # Links for long-closed offers are never used here; do not ship the whole
+    # link table every hour. Just-closed offers are kept for closed counts.
     link_rows = connection.execute(
         select(offer_instruments.c.offer_id, offer_instruments.c.instrument_id)
+        .join(offers, offers.c.id == offer_instruments.c.offer_id)
+        .where((offers.c.closed_at.is_(None)) | (offers.c.id.in_(changed_ids)))
     ).all()
     offers_by_instrument = defaultdict(list)
     for offer_id, instrument_id in link_rows:
@@ -93,7 +112,13 @@ def record_intraday_metrics(
     salaries_by_offer = defaultdict(list)
     salary_rows = (
         connection.execute(
-            select(salaries).where(salaries.c.offer_id.in_(offers_by_id))
+            select(
+                salaries.c.offer_id,
+                salaries.c.contract,
+                salaries.c.gross_net,
+                salaries.c.min_pln_month,
+                salaries.c.max_pln_month,
+            ).where(salaries.c.offer_id.in_(offers_by_id))
         )
         .mappings()
         .all()
@@ -104,11 +129,14 @@ def record_intraday_metrics(
         salaries_by_offer[row["offer_id"]].append(dict(row))
 
     instrument_by_id = {row["id"]: row for row in instrument_rows}
-    changed_ids = new_offer_ids | closed_offer_ids
     skills_by_offer = defaultdict(list)
     skill_offer_ids = set(offers_by_id) | changed_ids
     skill_rows = (
-        connection.execute(select(skills).where(skills.c.offer_id.in_(skill_offer_ids)))
+        connection.execute(
+            select(skills.c.offer_id, skills.c.skill).where(
+                skills.c.offer_id.in_(skill_offer_ids)
+            )
+        )
         .mappings()
         .all()
         if skill_offer_ids
@@ -117,7 +145,11 @@ def record_intraday_metrics(
     for row in skill_rows:
         skills_by_offer[row["offer_id"]].append(dict(row))
     offers_by_id_all = (
-        connection.execute(select(offers).where(offers.c.id.in_(changed_ids)))
+        connection.execute(
+            select(offers.c.id, offers.c.title, offers.c.seniority).where(
+                offers.c.id.in_(changed_ids)
+            )
+        )
         .mappings()
         .all()
         if changed_ids

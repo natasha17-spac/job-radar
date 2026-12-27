@@ -731,6 +731,7 @@ def _collect_quick(engine, source, collected, started) -> None:
                     offers_table.c.id,
                     offers_table.c.closed_at,
                     offers_table.c.missed_runs,
+                    offers_table.c.category,
                 ).where(offers_table.c.id.in_(collected_ids))
             )
             .mappings()
@@ -793,13 +794,23 @@ def _collect_quick(engine, source, collected, started) -> None:
         )
         closed_ids = _mark_missing(connection, missing_rows, today, close_after=3)
 
-        refresh_instrument_links(connection, collected_ids)
+        # Only offers whose matching inputs changed need relinking: brand-new
+        # offers and offers whose category changed. Relinking every collected
+        # offer each hour re-reads all offers/skills from the database.
+        category_changed_ids = {
+            offer_id
+            for offer_id, offer in seen_offers.items()
+            if existing_by_id[offer_id]["category"] != offer.category
+        }
+        refresh_instrument_links(connection, new_ids | category_changed_ids)
         metric_count = record_intraday_metrics(
             connection, timestamp, new_ids, closed_ids
         )
         from job_radar.metrics import recompute_daily_metrics
 
-        daily_count = recompute_daily_metrics(connection, today)
+        # Links were just refreshed above for changed offers; do not delete
+        # and re-insert links for every open offer again in the same run.
+        daily_count = recompute_daily_metrics(connection, today, relink=False)
     typer.echo(
         f"Quick collection at {timestamp.isoformat()}: {len(collected)} offers "
         f"({len(new_ids)} new, {len(closed_ids)} closed, "

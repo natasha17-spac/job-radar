@@ -120,7 +120,9 @@ def _metric_row(day, ticker, metric, segment, values, n=None, percentiles=False)
     }
 
 
-def recompute_daily_metrics(connection, day: date, history_days: int = 60) -> int:
+def recompute_daily_metrics(
+    connection, day: date, history_days: int = 60, relink: bool = True
+) -> int:
     """Rebuild today's market aggregates and active-only publication estimates."""
     instrument_rows = (
         connection.execute(
@@ -134,14 +136,31 @@ def recompute_daily_metrics(connection, day: date, history_days: int = 60) -> in
     open_ids = select(offers.c.id).where(
         offers.c.source == "justjoin", offers.c.closed_at.is_(None)
     )
+    # Only columns matching and metrics read; whole-row selects ship url,
+    # company and other unused text for every open offer on every run.
     offer_rows = (
-        connection.execute(select(offers).where(offers.c.id.in_(open_ids)))
+        connection.execute(
+            select(
+                offers.c.id,
+                offers.c.title,
+                offers.c.category,
+                offers.c.seniority,
+                offers.c.work_mode,
+                offers.c.company_type,
+                offers.c.dedupe_key,
+                offers.c.published_at,
+            ).where(offers.c.id.in_(open_ids))
+        )
         .mappings()
         .all()
     )
     offer_by_id = {row["id"]: dict(row) for row in offer_rows}
     skill_rows = (
-        connection.execute(select(skills).where(skills.c.offer_id.in_(open_ids)))
+        connection.execute(
+            select(
+                skills.c.offer_id, skills.c.skill, skills.c.kind, skills.c.category
+            ).where(skills.c.offer_id.in_(open_ids))
+        )
         .mappings()
         .all()
         if offer_by_id
@@ -173,10 +192,11 @@ def recompute_daily_metrics(connection, day: date, history_days: int = 60) -> in
             if _matches(rules, row, skills_by_offer[row["id"]], base_tickers):
                 matched[ticker].append(row)
 
-    connection.execute(
-        delete(offer_instruments).where(offer_instruments.c.offer_id.in_(open_ids))
-    ) if offer_by_id else None
-    for ticker, rows in matched.items():
+    if relink and offer_by_id:
+        connection.execute(
+            delete(offer_instruments).where(offer_instruments.c.offer_id.in_(open_ids))
+        )
+    for ticker, rows in matched.items() if relink else []:
         instrument_id = next(
             row["id"] for row in instrument_rows if row["ticker"] == ticker
         )
@@ -188,7 +208,17 @@ def recompute_daily_metrics(connection, day: date, history_days: int = 60) -> in
 
     salaries_by_offer = defaultdict(list)
     salary_rows = (
-        connection.execute(select(salaries).where(salaries.c.offer_id.in_(open_ids)))
+        connection.execute(
+            select(
+                salaries.c.offer_id,
+                salaries.c.contract,
+                salaries.c.gross_net,
+                salaries.c.min_pln_month,
+                salaries.c.max_pln_month,
+                salaries.c.min_pln_hour,
+                salaries.c.max_pln_hour,
+            ).where(salaries.c.offer_id.in_(open_ids))
+        )
         .mappings()
         .all()
         if offer_by_id
